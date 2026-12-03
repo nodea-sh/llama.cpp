@@ -418,15 +418,16 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
 }
 
 llama_model * llama_model_create(llm_arch arch, const llama_model_params & params) {
+    if ((params.layer_start != 0 || params.layer_end != 0) && !llm_arch_supports_layer_range(arch)) {
+        throw std::runtime_error(std::string("layer range not implemented for architecture '") + llm_arch_name(arch) + "'");
+    }
+
     llama_model * model = llama_model_mapping(arch, params);
 
     if (model != nullptr) {
         model->arch = arch;
         if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR && !llm_arch_supports_sm_tensor(arch)) {
             throw std::runtime_error(std::string("LLAMA_SPLIT_MODE_TENSOR not implemented for architecture '") + llm_arch_name(arch) + "'");
-        }
-        if ((params.layer_start != 0 || params.layer_end != 0) && !llm_arch_supports_layer_range(arch)) {
-            throw std::runtime_error(std::string("layer range not implemented for architecture '") + llm_arch_name(arch) + "'");
         }
     }
 
