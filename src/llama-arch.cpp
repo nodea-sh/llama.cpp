@@ -1430,15 +1430,20 @@ std::string LLM_KV::operator()(llm_kv kv) const {
     return name;
 }
 
-LLM_TN_IMPL::LLM_TN_IMPL(llm_arch arch, llm_tensor tensor, const char * suffix, int bid, int xid)
-    : arch(arch), tensor(tensor), suffix(suffix), bid(bid), xid(xid) {}
+LLM_TN_IMPL::LLM_TN_IMPL(llm_arch arch, llm_tensor tensor, const char * suffix, int bid, int xid, int bid_offset)
+    : arch(arch), tensor(tensor), suffix(suffix), bid(bid), xid(xid), bid_offset(bid_offset) {}
 
 std::string LLM_TN_IMPL::str() const {
     if (LLM_TENSOR_NAMES.find(tensor) == LLM_TENSOR_NAMES.end()) {
         GGML_ABORT("unknown tensor name for tensor id %d", static_cast<int>(tensor));
     }
 
-    std::string name = ::format(LLM_TENSOR_NAMES.at(tensor), bid, xid);
+    int bid_name = bid;
+    if (bid_offset != 0 && bid >= 0 && llm_tensor_info_for(tensor).layer == LLM_TENSOR_LAYER_REPEATING) {
+        bid_name += bid_offset;
+    }
+
+    std::string name = ::format(LLM_TENSOR_NAMES.at(tensor), bid_name, xid);
     if (suffix != nullptr) {
         name += ".";
         name += suffix;
@@ -1585,6 +1590,18 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
     }
 }
 
+// the graph of these archs does not depend on the absolute layer index
+bool llm_arch_supports_layer_range(const llm_arch & arch) {
+    switch (arch) {
+        case LLM_ARCH_LLAMA:
+        case LLM_ARCH_QWEN2:
+        case LLM_ARCH_QWEN3:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
     switch (arch) {
         case LLM_ARCH_APERTUS:
@@ -1690,4 +1707,8 @@ bool llama_arch_supports_sm_tensor(llm_arch arch) {
 
 bool llama_arch_supports_mixed_batch(llm_arch arch) {
     return llm_arch_supports_mixed_batch(arch);
+}
+
+bool llama_arch_supports_layer_range(llm_arch arch) {
+    return llm_arch_supports_layer_range(arch);
 }

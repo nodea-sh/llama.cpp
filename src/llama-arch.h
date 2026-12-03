@@ -1007,8 +1007,9 @@ struct LLM_TN_IMPL {
     const char * const suffix;
     const int bid;
     const int xid;
+    const int bid_offset; // added to bid in the name of a repeating layer tensor
 
-    LLM_TN_IMPL(llm_arch arch, llm_tensor tensor, const char * suffix, int bid, int xid);
+    LLM_TN_IMPL(llm_arch arch, llm_tensor tensor, const char * suffix, int bid, int xid, int bid_offset = 0);
 
     std::string str() const;
 
@@ -1026,16 +1027,17 @@ struct LLM_TN_IMPL {
 };
 
 struct LLM_TN {
-    LLM_TN(llm_arch arch) : arch(arch) {}
+    LLM_TN(llm_arch arch, int bid_offset = 0) : arch(arch), bid_offset(bid_offset) {}
 
     llm_arch arch;
+    int bid_offset;
 
     LLM_TN_IMPL operator()(llm_tensor tensor, const char * suffix, int bid = -1, int xid = -1) const {
-        return LLM_TN_IMPL(arch, tensor, suffix, bid, xid);
+        return LLM_TN_IMPL(arch, tensor, suffix, bid, xid, bid_offset);
     }
 
     LLM_TN_IMPL operator()(llm_tensor tensor, int bid = -1, int xid = -1) const {
-        return LLM_TN_IMPL(arch, tensor, nullptr, bid, xid);
+        return LLM_TN_IMPL(arch, tensor, nullptr, bid, xid, bid_offset);
     }
 };
 
@@ -1059,4 +1061,5 @@ bool llm_arch_is_diffusion      (const llm_arch & arch);
 bool llm_arch_supports_sm_tensor(const llm_arch & arch);
 bool llm_arch_supports_rs_rollback(const llm_arch & arch);
 bool llm_arch_supports_mixed_batch(const llm_arch & arch);
+bool llm_arch_supports_layer_range(const llm_arch & arch);
 bool llm_arch_mmid_down_bf16(const llm_arch & arch);

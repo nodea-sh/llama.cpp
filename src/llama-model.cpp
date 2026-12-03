@@ -425,6 +425,9 @@ llama_model * llama_model_create(llm_arch arch, const llama_model_params & param
         if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR && !llm_arch_supports_sm_tensor(arch)) {
             throw std::runtime_error(std::string("LLAMA_SPLIT_MODE_TENSOR not implemented for architecture '") + llm_arch_name(arch) + "'");
         }
+        if ((params.layer_start != 0 || params.layer_end != 0) && !llm_arch_supports_layer_range(arch)) {
+            throw std::runtime_error(std::string("layer range not implemented for architecture '") + llm_arch_name(arch) + "'");
+        }
     }
 
     return model;
@@ -1789,6 +1792,18 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     // per-arch hparams
     load_arch_hparams(ml);
 
+    if (params.layer_start != 0 || params.layer_end != 0) {
+        const int32_t n_layer    = hparams.n_layer();
+        const int32_t layer_end  = params.layer_end == 0 ? n_layer : params.layer_end;
+        if (params.layer_start < 0 || params.layer_start >= layer_end || layer_end > n_layer) {
+            throw std::runtime_error(format("invalid layer range [%d, %d) for a model with %d layers", params.layer_start, layer_end, n_layer));
+        }
+        if (hparams.n_layer_nextn > 0) {
+            throw std::runtime_error("layer range not implemented for models with NextN layers");
+        }
+        hparams.apply_layer_range(params.layer_start, layer_end);
+    }
+
     pimpl->n_bytes = ml.n_bytes;
 
     pimpl->desc_str = arch_name() + " " + type_name() + " " + ml.ftype_name();
@@ -1957,7 +1972,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // create tensors for the weights
     {
         // TODO: move to a separate function
-        const auto tn = LLM_TN(arch);
+        const auto tn = LLM_TN(arch, params.layer_start);
 
         const int64_t n_expert = hparams.n_expert;
 
@@ -1986,7 +2001,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         post_arch_tensors(ml);
     }
 
-    ml.done_getting_tensors();
+    // with a layer range, the tensors of the other layers stay in the file
+    ml.done_getting_tensors(params.layer_start != 0 || params.layer_end != 0);
 
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
@@ -2535,7 +2551,7 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         { "input_scale", &w_scales.input_scale },
     };
     for (const auto & [suffix, map] : scale_suffixes) {
-        const LLM_TN_IMPL tn_s(tn.arch, tn.tensor, suffix, tn.bid, tn.xid);
+        const LLM_TN_IMPL tn_s(tn.arch, tn.tensor, suffix, tn.bid, tn.xid, tn.bid_offset);
         const std::string name = tn_s.str();
         const ggml_tensor * meta = ml.get_tensor_meta(name.c_str());
         const int64_t * ne = nullptr;
@@ -3670,6 +3686,8 @@ llama_model_params llama_model_default_params() {
         /*.devices                     =*/ nullptr,
         /*.tensor_buft_overrides       =*/ nullptr,
         /*.n_gpu_layers                =*/ -1,
+        /*.layer_start                 =*/ 0,
+        /*.layer_end                   =*/ 0,
         /*.split_mode                  =*/ LLAMA_SPLIT_MODE_LAYER,
         /*.load_mode                   =*/ LLAMA_LOAD_MODE_AUTO,
         /*.lazy_mode                   =*/ LLAMA_LAZY_MODE_AUTO,
@@ -4176,7 +4194,7 @@ void llama_model_set_attn_rot(struct llama_model * model, bool value) {
 // llama_model_base
 //
 
-llama_model_base::llama_model_base(const struct llama_model_params & params) : llama_model(params), model(this), tn(model->arch),
+llama_model_base::llama_model_base(const struct llama_model_params & params) : llama_model(params), model(this), tn(model->arch, params.layer_start),
     TENSOR_DUPLICATED     (llama_model_loader::TENSOR_DUPLICATED),
     TENSOR_NOT_REQUIRED   (llama_model_loader::TENSOR_NOT_REQUIRED),
     TENSOR_SKIP           (llama_model_loader::TENSOR_SKIP),

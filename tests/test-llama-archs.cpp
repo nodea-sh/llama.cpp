@@ -190,6 +190,7 @@ static void usage(char ** argv) {
     LOG("  -b, --backend <backend>  Run only on the given backend device\n");
     LOG("  --rpc <endpoints>        Add RPC servers (comma-separated host:port), must precede -b\n");
     LOG("  --kv-shift               Check K-shift against a decode at the shifted positions (CPU only)\n");
+    LOG("  --layer-range            Check that a model split by layer range gives the logits of the whole model (CPU only)\n");
     LOG("  -h, --help               Show this help message\n\n");
     LOG("Examples:\n");
     LOG("  %s\n", argv[0]);
@@ -2014,6 +2015,205 @@ static int test_kv_shift(const std::string & arch_filter, const size_t seed, con
     return n_failed == 0 ? 0 : 1;
 }
 
+// the hidden state that one part of a split model passes to the next
+struct l_out_capture {
+    std::string name;
+    std::vector<float> data;
+};
+
+static bool l_out_capture_cb(struct ggml_tensor * t, bool ask, void * user_data) {
+    l_out_capture * cap = (l_out_capture *) user_data;
+    const bool want = cap->name == ggml_get_name(t);
+    if (ask) {
+        return want;
+    }
+    if (want) {
+        GGML_ASSERT(t->type == GGML_TYPE_F32 && ggml_is_contiguous(t));
+        cap->data.resize(ggml_nelements(t));
+        ggml_backend_tensor_get(t, cap->data.data(), 0, ggml_nbytes(t));
+    }
+    return true;
+}
+
+// layer_end == 0 loads up to the last layer
+static llama_model_ptr load_layer_range(const std::string & path, int32_t layer_start, int32_t layer_end) {
+    llama_model_params model_params = llama_model_default_params();
+    model_params.progress_callback = silent_model_load_progress;
+    model_params.n_gpu_layers      = 0;
+    model_params.layer_start       = layer_start;
+    model_params.layer_end         = layer_end;
+    return llama_model_ptr(llama_model_load_from_file(path.c_str(), model_params));
+}
+
+static llama_context_ptr get_ctx_layer_range(llama_model * model, l_out_capture * cap) {
+    llama_context_params ctx_params = llama_context_default_params();
+    ctx_params.n_ctx           = 0;
+    ctx_params.n_threads       = 4;
+    ctx_params.n_threads_batch = 4;
+    ctx_params.n_ubatch        = 64;
+    if (cap != nullptr) {
+        ctx_params.cb_eval           = l_out_capture_cb;
+        ctx_params.cb_eval_user_data = cap;
+    }
+    llama_context_ptr lctx(llama_init_from_model(model, ctx_params));
+    if (!lctx) {
+        throw std::runtime_error("failed to create llama context");
+    }
+    return lctx;
+}
+
+static std::vector<float> get_logits_from_embd(
+        llama_model * model, llama_context * lctx, const std::vector<float> & embd, uint32_t n_tokens) {
+    const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
+    const uint32_t n_embd  = llama_model_n_embd_inp(model);
+    GGML_ASSERT(embd.size() == (size_t) n_tokens*n_embd);
+
+    llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
+    for (uint32_t i = 0; i < n_tokens; i++) {
+        const int32_t idx = llama_batch_ext_add_embd(batch.get(), 0, { embd.data() + (size_t) i*n_embd, 1, n_embd });
+        GGML_ASSERT(idx >= 0);
+        const llama_pos pos[4] = { (llama_pos) i, (llama_pos) i, (llama_pos) i, 0 };
+        llama_batch_ext_set_pos(batch.get(), idx, pos);
+        llama_batch_ext_set_output_logits(batch.get(), idx, true);
+    }
+    if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+        throw std::runtime_error("failed to decode batch");
+    }
+
+    std::vector<float> ret;
+    ret.reserve(n_tokens*n_vocab);
+    for (uint32_t i = 0; i < n_tokens; i++) {
+        const float * logits_ith = llama_get_logits_ith(lctx, i);
+        ret.insert(ret.end(), logits_ith, logits_ith + n_vocab);
+    }
+    return ret;
+}
+
+// a model loaded as layers [0, k) and [k, n_layer) gives the logits of the whole model
+static int test_layer_range(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+    struct user_data_t {
+        struct {
+            ggml_log_callback callback;
+            void * user_data;
+        } log_old;
+
+        int verbosity;
+
+        user_data_t(int verbosity) : verbosity(verbosity) {
+            llama_log_get(&log_old.callback, &log_old.user_data);
+        }
+    };
+    user_data_t ud(verbosity);
+
+    llama_log_set([](ggml_log_level level, const char * text, void * user_data) {
+        const user_data_t * ud = (const user_data_t *) user_data;
+        int verbosity = common_log_get_verbosity(level);
+        if (verbosity <= ud->verbosity) {
+            ud->log_old.callback(level, text, ud->log_old.user_data);
+        }
+    }, &ud);
+
+    const uint32_t n_tokens = 32;
+    const std::vector<llama_token> tokens = get_tokens(n_tokens, 128, seed);
+
+    size_t n_tests  = 0;
+    size_t n_failed = 0;
+    common_log_flush(common_log_main());
+    LOG("|%16s|%8s|%10s|%s\n", "Model arch.", "Split", "Logits", "Status");
+
+    for (const llm_arch & arch : llama_arch_all()) {
+        if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) {
+            continue;
+        }
+        // one arch that is not supported, to check that the range is refused
+        const bool supported = llama_arch_supports_layer_range(arch);
+        if (!supported && arch != LLM_ARCH_GEMMA3) {
+            continue;
+        }
+
+        const std::string path = get_tmp_gguf_path();
+        std::string status;
+        char split_str[16]  = "";
+        char logits_str[16] = "";
+        n_tests++;
+        try {
+            gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, false, 4);
+            llama_model_save_to_file(get_model(gguf_ctx.get(), nullptr, seed, stdev, {}).get(), path.c_str());
+
+            llama_model_ptr model_full = load_layer_range(path, 0, 0);
+            if (!model_full) {
+                throw std::runtime_error("failed to load the whole model");
+            }
+            const int32_t n_layer = llama_model_n_layer(model_full.get());
+            const int32_t k       = n_layer/2;
+            snprintf(split_str, sizeof(split_str), "%d+%d", k, n_layer - k);
+
+            // these loads are expected to fail, hide their errors
+            ud.verbosity = LOG_LEVEL_OUTPUT;
+            const bool refused = supported
+                ? !load_layer_range(path, 0, n_layer + 1) && !load_layer_range(path, k, k)
+                : !load_layer_range(path, 0, k);
+            ud.verbosity = verbosity;
+            if (!refused) {
+                throw std::runtime_error("an invalid layer range was not refused");
+            }
+
+            if (!supported) {
+                status = "\033[1;32mOK\033[0m (refused)";
+            } else {
+
+                llama_context_ptr ctx_full = get_ctx_layer_range(model_full.get(), nullptr);
+                const std::vector<float> logits_ref = get_logits(model_full.get(), ctx_full.get(), tokens);
+
+                llama_model_ptr model_0 = load_layer_range(path, 0, k);
+                llama_model_ptr model_1 = load_layer_range(path, k, 0);
+                if (!model_0 || !model_1) {
+                    throw std::runtime_error("failed to load a layer range");
+                }
+                if (llama_model_n_layer(model_0.get()) != k || llama_model_n_layer(model_1.get()) != n_layer - k) {
+                    throw std::runtime_error("wrong number of layers");
+                }
+
+                l_out_capture cap;
+                cap.name = "l_out-" + std::to_string(k - 1);
+                llama_context_ptr ctx_0 = get_ctx_layer_range(model_0.get(), &cap);
+                get_logits(model_0.get(), ctx_0.get(), tokens); // every token is an output, so l_out keeps every row
+                if (cap.data.empty()) {
+                    throw std::runtime_error("no hidden state captured");
+                }
+
+                llama_context_ptr ctx_1 = get_ctx_layer_range(model_1.get(), nullptr);
+                const std::vector<float> logits = get_logits_from_embd(model_1.get(), ctx_1.get(), cap.data, n_tokens);
+
+                const double nmse_logits = nmse(logits_ref, logits);
+                snprintf(logits_str, sizeof(logits_str), "%.2e", nmse_logits);
+                if (nmse_logits < 1e-6) {
+                    status = "\033[1;32mOK\033[0m";
+                } else {
+                    n_failed++;
+                    status = "\033[1;31mFAIL\033[0m";
+                }
+            }
+        } catch (const std::exception & err) {
+            n_failed++;
+            status = std::string("\033[1;31mERROR\033[0m (") + err.what() + ")";
+        }
+        std::filesystem::remove(path);
+        LOG("|%16s|%8s|%10s|%s\n", llama_arch_name(arch), split_str, logits_str, status.c_str());
+    }
+
+    if (n_tests == 0) {
+        LOG("Summary: no tests executed\n");
+    } else if (n_failed == 0) {
+        LOG("Summary: all %zu test(s) passed\n", n_tests);
+    } else {
+        LOG("Summary: %zu test(s) executed, %zu failed\n", n_tests, n_failed);
+    }
+
+    llama_log_set(ud.log_old.callback, ud.log_old.user_data);
+    return n_failed == 0 ? 0 : 1;
+}
+
 static bool add_rpc_devices(const std::string & endpoints) {
     ggml_backend_reg_t rpc_reg = ggml_backend_reg_by_name("RPC");
     if (rpc_reg == nullptr) {
@@ -2053,6 +2253,7 @@ int main(int argc, char ** argv) {
     std::string out;
     const char * target_backend = nullptr;
     bool kv_shift = false;
+    bool layer_range = false;
 
     int verbosity = LOG_LEVEL_ERROR;
 
@@ -2132,6 +2333,8 @@ int main(int argc, char ** argv) {
             }
         } else if (strcmp(argv[i], "--kv-shift") == 0) {
             kv_shift = true;
+        } else if (strcmp(argv[i], "--layer-range") == 0) {
+            layer_range = true;
         } else {
             LOG_ERR("%s: unknown argument: %s\n", __func__, argv[i]);
             usage(argv);
@@ -2152,6 +2355,9 @@ int main(int argc, char ** argv) {
         }
         if (kv_shift) {
             return test_kv_shift(arch_filter, seed, stdev, verbosity);
+        }
+        if (layer_range) {
+            return test_layer_range(arch_filter, seed, stdev, verbosity);
         }
         return test_backends(arch_filter, seed, stdev, verbosity, target_backend);
     } catch (const std::exception & err) {

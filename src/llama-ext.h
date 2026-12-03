@@ -32,6 +32,9 @@ LLAMA_API bool llama_arch_supports_sm_tensor(llm_arch arch);
 
 LLAMA_API bool llama_arch_supports_mixed_batch(llm_arch arch);
 
+// whether llama_model_params::layer_start and layer_end can be used with this architecture
+LLAMA_API bool llama_arch_supports_layer_range(llm_arch arch);
+
 // FIXME temporary function for better error messages
 LLAMA_API bool llama_arch_supports_save(llm_arch arch);
 

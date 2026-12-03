@@ -1,9 +1,11 @@
 #include "llama-hparams.h"
+#include "llama-impl.h"
 
 #include "ggml.h"
 
 #include <algorithm>
 #include <cassert>
+#include <stdexcept>
 
 void llama_hparams::set_swa_pattern(uint32_t n_pattern, bool dense_first) {
     if (dense_first) {
@@ -35,6 +37,39 @@ void llama_hparams::set_recr_pattern(uint32_t n_pattern, bool dense_first) {
     for (uint32_t il = n_layer(); il < n_layer_all; ++il) {
         is_recr_impl[il] = false;
     }
+}
+
+void llama_hparams::apply_layer_range(uint32_t il_start, uint32_t il_end) {
+    GGML_ASSERT(il_start < il_end && il_end <= n_layer_all);
+
+    const uint32_t n = il_end - il_start;
+
+    for (uint32_t il = 0; il < n; ++il) {
+        const uint32_t src = kv_source_impl[il + il_start];
+        if (src < il_start || src >= il_end) {
+            throw std::runtime_error(format("layer %u reads the KV cache of layer %u, which is not in the layer range [%u, %u)", il + il_start, src, il_start, il_end));
+        }
+
+        kv_source_impl[il]     = src - il_start;
+        n_head_arr[il]         = n_head_arr[il + il_start];
+        n_head_kv_arr[il]      = n_head_kv_arr[il + il_start];
+        n_ff_arr[il]           = n_ff_arr[il + il_start];
+        n_ff_exp_arr[il]       = n_ff_exp_arr[il + il_start];
+        n_expert_used_arr[il]  = n_expert_used_arr[il + il_start];
+        rope_pattern[il]       = rope_pattern[il + il_start];
+        is_swa_impl[il]        = is_swa_impl[il + il_start];
+        is_recr_impl[il]       = is_recr_impl[il + il_start];
+        swiglu_clamp_exp[il]   = swiglu_clamp_exp[il + il_start];
+        swiglu_clamp_shexp[il] = swiglu_clamp_shexp[il + il_start];
+        swiglu_clamp[il]       = swiglu_clamp[il + il_start];
+        xielu_alpha_n[il]      = xielu_alpha_n[il + il_start];
+        xielu_alpha_p[il]      = xielu_alpha_p[il + il_start];
+        xielu_beta[il]         = xielu_beta[il + il_start];
+        xielu_eps[il]          = xielu_eps[il + il_start];
+    }
+
+    n_layer_all = n;
+    il_offset   = il_start;
 }
 
 bool llama_hparams::is_swa_any() const {
