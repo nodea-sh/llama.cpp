@@ -85,6 +85,9 @@ struct llama_hparams {
     // TODO: this needs to be reworked
     int32_t  n_layer_kv_from_start = -1; // if non-negative, the first n_layer_kv_from_start layers have KV cache
 
+    // file index of layer 0, non-zero when only a layer range is loaded
+    uint32_t il_offset = 0;
+
     // layer il reads the KV cache of layer kv_source_impl[il] (own cache if equal to il)
     std::array<uint32_t, LLAMA_MAX_LAYERS> kv_source_impl;
 
@@ -465,6 +468,10 @@ struct llama_hparams {
     bool is_indexer_full(uint32_t il) const;
 
     void set_recr_pattern(uint32_t n_pattern, bool dense_first = false);
+
+    // keep only layers [il_start, il_end), renumbered from 0
+    // the per-layer values of arch-specific features are not moved, see llm_arch_supports_layer_range()
+    void apply_layer_range(uint32_t il_start, uint32_t il_end);
 
     // whether or not the given layer is recurrent (for hybrid models)
     bool is_recr(uint32_t il) const;
