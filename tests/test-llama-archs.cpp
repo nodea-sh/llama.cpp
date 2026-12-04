@@ -1794,9 +1794,11 @@ static bool l_out_capture_cb(struct ggml_tensor * t, bool ask, void * user_data)
         return want;
     }
     if (want) {
+        // called once per ubatch, in order: append the rows of each
         GGML_ASSERT(t->type == GGML_TYPE_F32 && ggml_is_contiguous(t));
-        cap->data.resize(ggml_nelements(t));
-        ggml_backend_tensor_get(t, cap->data.data(), 0, ggml_nbytes(t));
+        const size_t n0 = cap->data.size();
+        cap->data.resize(n0 + ggml_nelements(t));
+        ggml_backend_tensor_get(t, cap->data.data() + n0, 0, ggml_nbytes(t));
     }
     return true;
 }
@@ -1816,7 +1818,7 @@ static llama_context_ptr get_ctx_layer_range(llama_model * model, l_out_capture 
     ctx_params.n_ctx           = 0;
     ctx_params.n_threads       = 4;
     ctx_params.n_threads_batch = 4;
-    ctx_params.n_ubatch        = 64;
+    ctx_params.n_ubatch        = 128; // non-causal models read the batch in one ubatch
     if (cap != nullptr) {
         ctx_params.cb_eval           = l_out_capture_cb;
         ctx_params.cb_eval_user_data = cap;
@@ -1879,13 +1881,14 @@ static int test_layer_range(const std::string & arch_filter, const size_t seed, 
         }
     }, &ud);
 
-    const uint32_t n_tokens = 32;
+    // more tokens than the sliding window (n_ctx/8), so that a slice with the wrong SWA layers gives different logits
+    const uint32_t n_tokens = 96;
     const std::vector<llama_token> tokens = get_tokens(n_tokens, 128, seed);
 
     size_t n_tests  = 0;
     size_t n_failed = 0;
     common_log_flush(common_log_main());
-    LOG("|%16s|%8s|%10s|%s\n", "Model arch.", "Split", "Logits", "Status");
+    LOG("|%16s|%8s|%10s|%s\n", "Model arch.", "Config", "Logits", "Status");
 
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) {
@@ -1893,79 +1896,88 @@ static int test_layer_range(const std::string & arch_filter, const size_t seed, 
         }
         // one arch that is not supported, to check that the range is refused
         const bool supported = llama_arch_supports_layer_range(arch);
-        if (!supported && arch != LLM_ARCH_GEMMA3) {
+        if (!supported && arch != LLM_ARCH_GEMMA) {
             continue;
         }
 
-        const std::string path = get_tmp_gguf_path();
-        std::string status;
-        char split_str[16]  = "";
-        char logits_str[16] = "";
-        n_tests++;
-        try {
-            gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, false, 4);
-            llama_model_save_to_file(get_model(gguf_ctx.get(), nullptr, seed, stdev, {}).get(), path.c_str());
-
-            llama_model_ptr model_full = load_layer_range(path, 0, 0);
-            if (!model_full) {
-                throw std::runtime_error("failed to load the whole model");
+        for (bool moe : {false, true}) {
+            if (moe ? !moe_implemented(arch) : moe_mandatory(arch)) {
+                continue;
             }
-            const int32_t n_layer = llama_model_n_layer(model_full.get());
-            const int32_t k       = n_layer/2;
-            snprintf(split_str, sizeof(split_str), "%d+%d", k, n_layer - k);
+            const std::string path = get_tmp_gguf_path();
+            std::string status;
+            char config_str[16] = "";
+            char logits_str[16] = "";
+            snprintf(config_str, sizeof(config_str), "%s", moe ? "MoE" : "dense");
+            n_tests++;
+            try {
+                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe, 4);
+                llama_model_save_to_file(get_model(gguf_ctx.get(), nullptr, seed, stdev, {}).get(), path.c_str());
 
-            // these loads are expected to fail, hide their errors
-            ud.verbosity = LOG_LEVEL_OUTPUT;
-            const bool refused = supported
-                ? !load_layer_range(path, 0, n_layer + 1) && !load_layer_range(path, k, k)
-                : !load_layer_range(path, 0, k);
-            ud.verbosity = verbosity;
-            if (!refused) {
-                throw std::runtime_error("an invalid layer range was not refused");
-            }
-
-            if (!supported) {
-                status = "\033[1;32mOK\033[0m (refused)";
-            } else {
-
-                llama_context_ptr ctx_full = get_ctx_layer_range(model_full.get(), nullptr);
-                const std::vector<float> logits_ref = get_logits(model_full.get(), ctx_full.get(), tokens);
-
-                llama_model_ptr model_0 = load_layer_range(path, 0, k);
-                llama_model_ptr model_1 = load_layer_range(path, k, 0);
-                if (!model_0 || !model_1) {
-                    throw std::runtime_error("failed to load a layer range");
+                llama_model_ptr model_full = load_layer_range(path, 0, 0);
+                if (!model_full) {
+                    throw std::runtime_error("failed to load the whole model");
                 }
-                if (llama_model_n_layer(model_0.get()) != k || llama_model_n_layer(model_1.get()) != n_layer - k) {
-                    throw std::runtime_error("wrong number of layers");
+                const int32_t n_layer = llama_model_n_layer(model_full.get());
+                const int32_t k       = n_layer/2;
+
+                // these loads are expected to fail, hide their errors
+                ud.verbosity = LOG_LEVEL_OUTPUT;
+                const bool refused = supported
+                    ? !load_layer_range(path, 0, n_layer + 1) && !load_layer_range(path, k, k)
+                    : !load_layer_range(path, 0, k);
+                ud.verbosity = verbosity;
+                if (!refused) {
+                    throw std::runtime_error("an invalid layer range was not refused");
                 }
 
-                l_out_capture cap;
-                cap.name = "l_out-" + std::to_string(k - 1);
-                llama_context_ptr ctx_0 = get_ctx_layer_range(model_0.get(), &cap);
-                get_logits(model_0.get(), ctx_0.get(), tokens); // every token is an output, so l_out keeps every row
-                if (cap.data.empty()) {
-                    throw std::runtime_error("no hidden state captured");
-                }
-
-                llama_context_ptr ctx_1 = get_ctx_layer_range(model_1.get(), nullptr);
-                const std::vector<float> logits = get_logits_from_embd(model_1.get(), ctx_1.get(), cap.data, n_tokens);
-
-                const double nmse_logits = nmse(logits_ref, logits);
-                snprintf(logits_str, sizeof(logits_str), "%.2e", nmse_logits);
-                if (nmse_logits < 1e-6) {
-                    status = "\033[1;32mOK\033[0m";
+                if (!supported) {
+                    status = "\033[1;32mOK\033[0m (refused)";
                 } else {
-                    n_failed++;
-                    status = "\033[1;31mFAIL\033[0m";
+
+                    llama_context_ptr ctx_full = get_ctx_layer_range(model_full.get(), nullptr);
+                    const std::vector<float> logits_ref = get_logits(model_full.get(), ctx_full.get(), tokens);
+
+                    // every split point: a pattern of per-layer features (e.g. SWA every other layer) can look right from
+                    // one of them and be wrong from another
+                    double nmse_logits = 0.0;
+                    for (int32_t kk = 1; kk < n_layer; kk++) {
+                        llama_model_ptr model_0 = load_layer_range(path, 0, kk);
+                        llama_model_ptr model_1 = load_layer_range(path, kk, 0);
+                        if (!model_0 || !model_1) {
+                            throw std::runtime_error("failed to load a layer range");
+                        }
+                        if (llama_model_n_layer(model_0.get()) != kk || llama_model_n_layer(model_1.get()) != n_layer - kk) {
+                            throw std::runtime_error("wrong number of layers");
+                        }
+
+                        l_out_capture cap;
+                        cap.name = "l_out-" + std::to_string(kk - 1);
+                        llama_context_ptr ctx_0 = get_ctx_layer_range(model_0.get(), &cap);
+                        get_logits(model_0.get(), ctx_0.get(), tokens); // every token is an output, so l_out keeps every row
+                        if (cap.data.empty()) {
+                            throw std::runtime_error("no hidden state captured");
+                        }
+
+                        llama_context_ptr ctx_1 = get_ctx_layer_range(model_1.get(), nullptr);
+                        const std::vector<float> logits = get_logits_from_embd(model_1.get(), ctx_1.get(), cap.data, n_tokens);
+                        nmse_logits = std::max(nmse_logits, nmse(logits_ref, logits));
+                    }
+                    snprintf(logits_str, sizeof(logits_str), "%.2e", nmse_logits);
+                    if (nmse_logits < 1e-6) {
+                        status = "\033[1;32mOK\033[0m";
+                    } else {
+                        n_failed++;
+                        status = "\033[1;31mFAIL\033[0m";
+                    }
                 }
+            } catch (const std::exception & err) {
+                n_failed++;
+                status = std::string("\033[1;31mERROR\033[0m (") + err.what() + ")";
             }
-        } catch (const std::exception & err) {
-            n_failed++;
-            status = std::string("\033[1;31mERROR\033[0m (") + err.what() + ")";
+            std::filesystem::remove(path);
+            LOG("|%16s|%8s|%10s|%s\n", llama_arch_name(arch), config_str, logits_str, status.c_str());
         }
-        std::filesystem::remove(path);
-        LOG("|%16s|%8s|%10s|%s\n", llama_arch_name(arch), split_str, logits_str, status.c_str());
     }
 
     if (n_tests == 0) {
