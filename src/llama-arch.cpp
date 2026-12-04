@@ -1437,12 +1437,108 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
     }
 }
 
-// the graph of these archs does not depend on the absolute layer index
+// these archs give the logits of the whole model when split at any layer (test-llama-archs --layer-range)
 bool llm_arch_supports_layer_range(const llm_arch & arch) {
     switch (arch) {
         case LLM_ARCH_LLAMA:
+        case LLM_ARCH_DECI:
+        case LLM_ARCH_FALCON:
+        case LLM_ARCH_GPTNEOX:
+        case LLM_ARCH_BAICHUAN:
+        case LLM_ARCH_REFACT:
+        case LLM_ARCH_STABLELM:
+        case LLM_ARCH_QWEN:
         case LLM_ARCH_QWEN2:
+        case LLM_ARCH_QWEN2MOE:
+        case LLM_ARCH_QWEN2VL:
         case LLM_ARCH_QWEN3:
+        case LLM_ARCH_FLINT:
+        case LLM_ARCH_QWEN3MOE:
+        case LLM_ARCH_CLOVER_MOE:
+        case LLM_ARCH_QWEN3NEXT:
+        case LLM_ARCH_QWEN3VL:
+        case LLM_ARCH_QWEN3VLMOE:
+        case LLM_ARCH_QWEN35:
+        case LLM_ARCH_QWEN35MOE:
+        case LLM_ARCH_PHI2:
+        case LLM_ARCH_PHI3:
+        case LLM_ARCH_PHIMOE:
+        case LLM_ARCH_PLAMO:
+        case LLM_ARCH_PLAMO3:
+        case LLM_ARCH_CODESHELL:
+        case LLM_ARCH_ORION:
+        case LLM_ARCH_INTERNLM2:
+        case LLM_ARCH_GEMMA3:
+        case LLM_ARCH_STARCODER2:
+        case LLM_ARCH_MAMBA:
+        case LLM_ARCH_MAMBA2:
+        case LLM_ARCH_MAPLE:
+        case LLM_ARCH_FALCON_H1:
+        case LLM_ARCH_XVERSE:
+        case LLM_ARCH_COMMAND_R:
+        case LLM_ARCH_COHERE2:
+        case LLM_ARCH_COHERE2MOE:
+        case LLM_ARCH_DBRX:
+        case LLM_ARCH_OLMO:
+        case LLM_ARCH_OLMO2:
+        case LLM_ARCH_OLMOE:
+        case LLM_ARCH_OPENELM:
+        case LLM_ARCH_ARCTIC:
+        case LLM_ARCH_DEEPSEEK:
+        case LLM_ARCH_DEEPSEEK2:
+        case LLM_ARCH_DEEPSEEK32:
+        case LLM_ARCH_CHATGLM:
+        case LLM_ARCH_GLM4:
+        case LLM_ARCH_GLM4_MOE:
+        case LLM_ARCH_GLM_DSA:
+        case LLM_ARCH_JAIS:
+        case LLM_ARCH_JAIS2:
+        case LLM_ARCH_NEMOTRON:
+        case LLM_ARCH_EXAONE:
+        case LLM_ARCH_EXAONE4:
+        case LLM_ARCH_EXAONE_MOE:
+        case LLM_ARCH_GRANITE:
+        case LLM_ARCH_GRANITE_MOE:
+        case LLM_ARCH_GRANITE_HYBRID:
+        case LLM_ARCH_GRANITE_SWA:
+        case LLM_ARCH_BAILINGMOE:
+        case LLM_ARCH_BAILINGMOE2:
+        case LLM_ARCH_DOTS1:
+        case LLM_ARCH_ARCEE:
+        case LLM_ARCH_MINICPM5_MOE:
+        case LLM_ARCH_LAGUNA:
+        case LLM_ARCH_ERNIE4_5:
+        case LLM_ARCH_HUNYUAN_MOE:
+        case LLM_ARCH_HUNYUAN_DENSE:
+        case LLM_ARCH_HUNYUAN_VL:
+        case LLM_ARCH_HY_V3:
+        case LLM_ARCH_SMOLLM3:
+        case LLM_ARCH_OPENAI_MOE:
+        case LLM_ARCH_LFM2:
+        case LLM_ARCH_LFM2MOE:
+        case LLM_ARCH_DREAM:
+        case LLM_ARCH_SMALLTHINKER:
+        case LLM_ARCH_LLADA:
+        case LLM_ARCH_LLADA_MOE:
+        case LLM_ARCH_SEED_OSS:
+        case LLM_ARCH_GROVEMOE:
+        case LLM_ARCH_APERTUS:
+        case LLM_ARCH_MINIMAX_M2:
+        case LLM_ARCH_RND1:
+        case LLM_ARCH_PANGU_EMBED:
+        case LLM_ARCH_MISTRAL3:
+        case LLM_ARCH_MISTRAL4:
+        case LLM_ARCH_PADDLEOCR:
+        case LLM_ARCH_SPARK2_5:
+        case LLM_ARCH_MAINCODER:
+        case LLM_ARCH_MELLUM:
+        case LLM_ARCH_QWEN3TTS:
+        case LLM_ARCH_POCKETTTS:
+        case LLM_ARCH_MOSHI:
+        case LLM_ARCH_K2_HORIZON:
+        case LLM_ARCH_ERGO:
+        case LLM_ARCH_KOLIBRI1:
+        case LLM_ARCH_DOMYN_EDGE:
             return true;
         default:
             return false;
