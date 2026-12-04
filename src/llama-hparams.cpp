@@ -68,6 +68,8 @@ void llama_hparams::apply_layer_range(uint32_t il_start, uint32_t il_end) {
         xielu_eps[il]          = xielu_eps[il + il_start];
     }
 
+    n_layer_dense_lead = n_layer_dense_lead > il_start ? std::min(n_layer_dense_lead - il_start, n) : 0;
+
     n_layer_all = n;
     il_offset   = il_start;
 }

@@ -3573,7 +3573,8 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     }
 
                     if (hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
-                        GGML_ASSERT(hparams.is_swa_any());
+                        // a layer range may hold no SWA layer
+                        GGML_ASSERT(hparams.is_swa_any() || this->params.layer_start != 0 || this->params.layer_end != 0);
 
                         if (arch == LLM_ARCH_GEMMA4_ASSISTANT) {
                             llama_memory_t mem_other = llama_get_memory(cparams.ctx_other);
