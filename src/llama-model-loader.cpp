@@ -1294,7 +1294,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
         // the scale is a source of the matmul, so it goes where the weight is
         if (is_matmul_scale) {
-            const auto it = matmul_weight_bufts.find(LLM_TN_IMPL(tn.arch, tn.tensor, "weight", tn.bid, tn.xid).str());
+            const auto it = matmul_weight_bufts.find(LLM_TN_IMPL(tn.arch, tn.tensor, "weight", tn.bid, tn.xid, tn.bid_offset).str());
             if (it != matmul_weight_bufts.end()) {
                 ggml_backend_dev_t dev = ggml_backend_buft_get_device(it->second);
                 // CPU extra buffers (repack, AMX, KleidiAI) only hold the layouts of their weights
@@ -1334,7 +1334,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         const ggml_tensor * scale_meta = nullptr;
         ggml_tensor user_scale_meta = {};
         if (is_matmul_weight && (op == GGML_OP_MUL_MAT || op == GGML_OP_MUL_MAT_ID)) {
-            const std::string scale_name = LLM_TN_IMPL(tn.arch, tn.tensor, "scale", tn.bid, tn.xid).str();
+            const std::string scale_name = LLM_TN_IMPL(tn.arch, tn.tensor, "scale", tn.bid, tn.xid, tn.bid_offset).str();
             scale_meta = get_tensor_meta(scale_name.c_str());
             if (!scale_meta && files.empty()) {
                 const int64_t tid = gguf_find_tensor(metadata, scale_name.c_str());

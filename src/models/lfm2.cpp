@@ -171,7 +171,7 @@ llama_model_lfm2::graph<iswa>::graph(const llm_graph_params & params) :
         const auto n_head_kv   = hparams.n_head_kv(il);
 
         auto [q, k, v] = build_qkv(model.layers[il], cur,
-                n_embd_head, n_head, n_head_kv, il);
+                n_embd_head, hparams.n_head(il), n_head_kv, il);
 
         // qk norm
         q = build_norm(q, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
@@ -387,7 +387,7 @@ llama_model_lfm2::graph_decision::graph_decision(const llm_graph_params & params
             cur = build_lora_mm(layer.shortconv.out_proj, ggml_mul(ctx0, c, y));
             cb(cur, "model.layers.{}.conv.out_proj", il);
         } else {
-            auto [q, k, v] = build_qkv(layer, cur, n_embd_head, n_head, hparams.n_head_kv(il), il);
+            auto [q, k, v] = build_qkv(layer, cur, n_embd_head, hparams.n_head(il), hparams.n_head_kv(il), il);
 
             q = build_norm(q, layer.attn_q_norm, NULL, LLM_NORM_RMS, il);
             k = build_norm(k, layer.attn_k_norm, NULL, LLM_NORM_RMS, il);

@@ -20,6 +20,8 @@
 llama_model_saver::llama_model_saver(const struct llama_model * model) :
         gguf_ctx(gguf_init_empty()), model(model), llm_kv(model->arch) {
     GGML_ASSERT(llama_arch_supports_save(model->arch));
+    // the tensors of a layer range keep their names in the file
+    GGML_ASSERT(model->hparams.il_offset == 0);
 }
 
 llama_model_saver::~llama_model_saver() {
