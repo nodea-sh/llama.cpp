@@ -132,8 +132,10 @@ llama_model_pockettts::graph::graph(const llm_graph_params & params) : llm_graph
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
+    if (model.output != nullptr) {
     cur = build_lora_mm(model.output, cur, model.output_s);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }

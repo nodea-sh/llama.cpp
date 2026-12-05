@@ -168,9 +168,11 @@ llama_model_kolibri1::graph::graph(const llm_graph_params & params)
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
+    if (model.output != nullptr) {
     cur = build_lora_mm(model.output, cur, model.output_s);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }
 
 std::unique_ptr<llm_graph_context> llama_model_kolibri1::build_arch_graph(const llm_graph_params & params) const {

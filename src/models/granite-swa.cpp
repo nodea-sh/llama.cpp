@@ -199,6 +199,7 @@ llama_model_granite_swa::graph::graph(const llm_graph_params & params) : llm_gra
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
+    if (model.output != nullptr) {
     // lm_head
     cur = build_lora_mm(model.output, cur, model.output_s);
 
@@ -206,6 +207,7 @@ llama_model_granite_swa::graph::graph(const llm_graph_params & params) : llm_gra
     cur = ggml_scale(ctx0, cur, 1.0f / hparams.f_logit_scale);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }
 
 ggml_tensor * llama_model_granite_swa::graph::build_attention_layer(

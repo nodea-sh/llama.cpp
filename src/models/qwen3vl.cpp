@@ -155,14 +155,6 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
 
     cur = inpL;
 
-    // nodea layer-range: a non-tail slice (loader did not create output/output_norm) stops after
-    // the last layer and exposes hidden states; the output head runs only on the tail.
-    if (model.output == nullptr) {
-        cb(cur, "result_embd", -1);
-        res->t_embd = cur;
-        return;
-    }
-
     cur = build_norm(cur,
             model.output_norm, NULL,
             LLM_NORM_RMS, -1);
@@ -170,27 +162,31 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    // nodea layer-range: a non-tail slice has no output head (model.output gated off); it exposes
+    // hidden states (res->t_embd, set above) instead of logits. The lm_head runs only on the tail.
+    if (model.output != nullptr) {
+        // lm_head
+        cur = build_lora_mm(model.output, cur, model.output_s);
 
-    int64_t n_vocab_in  = model.tok_embd ? model.tok_embd->ne[1] : model.output->ne[1];
-    int64_t n_vocab_out = model.output->ne[1];
-    if (n_vocab_in > n_vocab_out) {
-        // case: Qwen3TTS model with codec_head as output
-        GGML_ASSERT(model.output_norm);
-        int64_t pad = n_vocab_in - n_vocab_out;
+        int64_t n_vocab_in  = model.tok_embd ? model.tok_embd->ne[1] : model.output->ne[1];
+        int64_t n_vocab_out = model.output->ne[1];
+        if (n_vocab_in > n_vocab_out) {
+            // case: Qwen3TTS model with codec_head as output
+            GGML_ASSERT(model.output_norm);
+            int64_t pad = n_vocab_in - n_vocab_out;
 
-        // using this trick to get a scalar -inf tensor to pad the output
-        ggml_tensor * neg_inf = ggml_scale_bias(ctx0,
-                ggml_view_1d(ctx0, model.output_norm, 1, 0),
-                0.0f, -INFINITY);
-        neg_inf = ggml_repeat_4d(ctx0, neg_inf, pad, cur->ne[1], 1, 1);
-        cur = ggml_concat(ctx0, neg_inf, cur, 0); // [padded .. n_vocab_out, n_stream]
+            // using this trick to get a scalar -inf tensor to pad the output
+            ggml_tensor * neg_inf = ggml_scale_bias(ctx0,
+                    ggml_view_1d(ctx0, model.output_norm, 1, 0),
+                    0.0f, -INFINITY);
+            neg_inf = ggml_repeat_4d(ctx0, neg_inf, pad, cur->ne[1], 1, 1);
+            cur = ggml_concat(ctx0, neg_inf, cur, 0); // [padded .. n_vocab_out, n_stream]
 
-    } else if (n_vocab_in < n_vocab_out) {
-        GGML_ABORT("invalid case");
+        } else if (n_vocab_in < n_vocab_out) {
+            GGML_ABORT("invalid case");
+        }
+
+        cb(cur, "result_output", -1);
+        res->t_logits = cur;
     }
-
-    cb(cur, "result_output", -1);
-    res->t_logits = cur;
 }

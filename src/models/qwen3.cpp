@@ -61,11 +61,13 @@ std::unique_ptr<llm_graph_context> llama_model_qwen3::build_arch_graph(const llm
 llama_model_qwen3::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
     ggml_tensor * cur = build_backbone();
 
+    if (model.output != nullptr) {
     // lm_head
     cur = build_lora_mm(model.output, cur, model.output_s);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }
 
 ggml_tensor * llama_model_qwen3::graph::build_backbone() {

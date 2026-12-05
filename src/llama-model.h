@@ -1094,8 +1094,11 @@ const char * llm_type_name(llm_type type);
     const int     n_layer_all    = hparams.n_layer_all;      GGML_UNUSED(n_layer_all); \
     /* nodea layer-range: slice role. A whole-model load (no range) is both head and tail. */ \
     const bool    is_head        = (hparams.il_offset == 0); GGML_UNUSED(is_head); \
+    /* nodea: tail = range runs to the last layer. layer_end==0 means "to the last layer"; \
+       otherwise compare against the WHOLE-model block count captured in n_layer_whole (NOT \
+       n_layer_all, which apply_layer_range overwrites with the range size). */ \
     const bool    is_tail        = (params.layer_end == 0) || \
-                                   ((uint32_t) params.layer_end == hparams.il_offset + hparams.n_layer_all); \
+                                   ((uint32_t) params.layer_end == hparams.n_layer_whole); \
                                                              GGML_UNUSED(is_tail); \
     const int     n_layer_nextn  = hparams.n_layer_nextn;    GGML_UNUSED(n_layer_nextn); \
     const int64_t n_head         = hparams.n_head();         GGML_UNUSED(n_head); \

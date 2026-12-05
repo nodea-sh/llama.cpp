@@ -237,11 +237,13 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
         ggml_build_forward_expand(gf, embd);
     }
 
+    if (model.output != nullptr) {
     // LM head
     cur = build_lora_mm(model.output, cur, model.output_s);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }
 
 std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen35::graph::build_qkvz(

@@ -272,6 +272,7 @@ llama_model_cohere2moe::graph::graph(const llm_graph_params & params) : llm_grap
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
+    if (model.output != nullptr) {
     cur = build_lora_mm(model.output, cur);
 
     if (f_logit_scale) {
@@ -280,6 +281,7 @@ llama_model_cohere2moe::graph::graph(const llm_graph_params & params) : llm_grap
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }
 
 llama_model_cohere2moe::graph_mtp::graph_mtp(const llm_graph_params & params) : llm_graph_context(params) {

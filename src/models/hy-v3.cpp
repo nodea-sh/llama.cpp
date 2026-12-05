@@ -213,9 +213,11 @@ llama_model_hy_v3::graph::graph(const llm_graph_params & params) : llm_graph_con
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
+    if (model.output != nullptr) {
     cur = build_lora_mm(model.output, cur, model.output_s);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }
 
 // LLM_GRAPH_TYPE_DECODER_MTP draft head for HY V3 (MoE).

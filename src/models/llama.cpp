@@ -231,11 +231,15 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
     res->t_embd = cur;
 
     if constexpr (!embed) {
+        // nodea layer-range: a non-tail slice has no output head (model.output gated off); it
+        // exposes hidden states (res->t_embd, set above) instead of logits.
+        if (model.output != nullptr) {
         // lm_head
         cur = build_lora_mm(model.output, cur, model.output_s);
 
         cb(cur, "result_output", -1);
         res->t_logits = cur;
+        }
     }
 }
 

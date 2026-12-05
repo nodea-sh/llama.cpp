@@ -326,7 +326,9 @@ llama_model_laguna::graph::graph(const llm_graph_params & params) : llm_graph_co
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
+    if (model.output != nullptr) {
     cur = build_lora_mm(model.output, cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }

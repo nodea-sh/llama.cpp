@@ -141,8 +141,10 @@ llama_model_jais2::graph::graph(const llm_graph_params & params) : llm_graph_con
     res->t_embd = cur;
 
     // Output projection
+    if (model.output != nullptr) {
     cur = build_lora_mm(model.output, cur, model.output_s);
     cb(cur, "result_output", -1);
 
     res->t_logits = cur;
+    }
 }

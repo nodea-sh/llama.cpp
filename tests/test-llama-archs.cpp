@@ -866,6 +866,21 @@ static std::pair<llama_model_ptr, llama_context_ptr> get_model_and_ctx(
     return std::make_pair(std::move(model), std::move(lctx));
 }
 
+// nodea: run a forward pass purely for its cb_eval side-effect (hidden-state capture), without
+// reading logits — a non-tail slice produces no output head, so llama_get_logits_ith returns null.
+static void run_forward_capture(llama_context * lctx, const std::vector<llama_token> & tokens) {
+    const uint32_t n_ctx    = llama_n_ctx(lctx);
+    const uint32_t n_tokens = tokens.size();
+    common_batch batch(lctx);
+    GGML_ASSERT(n_tokens <= n_ctx);
+    for (uint32_t pos = 0; pos < n_tokens; pos++) {
+        batch.add(tokens[pos], pos, 0, true);
+    }
+    if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+        throw std::runtime_error("failed to decode batch");
+    }
+}
+
 static std::vector<float> get_logits(
         llama_model * model, llama_context * lctx, const std::vector<llama_token> & tokens, bool encode = false) {
     const uint32_t n_vocab  = llama_vocab_n_tokens(llama_model_get_vocab(model));
@@ -1959,7 +1974,9 @@ static int test_layer_range(const std::string & arch_filter, const size_t seed, 
                         l_out_capture cap;
                         cap.name = "l_out-" + std::to_string(kk - 1);
                         llama_context_ptr ctx_0 = get_ctx_layer_range(model_0.get(), &cap);
-                        get_logits(model_0.get(), ctx_0.get(), tokens); // every token is an output, so l_out keeps every row
+                        // nodea: model_0 = [0, kk) is a head (non-tail); it must NOT produce logits
+                        // (its output head is gated off). Run the pass only to capture l_out via cb_eval.
+                        run_forward_capture(ctx_0.get(), tokens); // every token is an output, so l_out keeps every row
                         if (cap.data.empty()) {
                             throw std::runtime_error("no hidden state captured");
                         }

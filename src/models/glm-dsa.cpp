@@ -516,11 +516,14 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    // lm_head
-    cur = ggml_mul_mat(ctx0, model.output, cur);
+    // nodea layer-range: a non-tail slice has no output head; emit hidden states only.
+    if (model.output != nullptr) {
+        // lm_head
+        cur = ggml_mul_mat(ctx0, model.output, cur);
 
-    cb(cur, "result_output", -1);
-    res->t_logits = cur;
+        cb(cur, "result_output", -1);
+        res->t_logits = cur;
+    }
 }
 
 // LLM_GRAPH_TYPE_DECODER_MTP draft head for GLM-5.2 (GLM_DSA).

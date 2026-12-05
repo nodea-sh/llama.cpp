@@ -70,8 +70,11 @@ void llama_hparams::apply_layer_range(uint32_t il_start, uint32_t il_end) {
 
     n_layer_dense_lead = n_layer_dense_lead > il_start ? std::min(n_layer_dense_lead - il_start, n) : 0;
 
-    n_layer_all = n;
-    il_offset   = il_start;
+    // nodea: remember the whole-model block count before overwriting n_layer_all with the range
+    // size, so a tail slice (il_end == whole count) can be told apart from a head/middle.
+    n_layer_whole = n_layer_all;
+    n_layer_all   = n;
+    il_offset     = il_start;
 }
 
 bool llama_hparams::is_swa_any() const {

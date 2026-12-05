@@ -88,6 +88,11 @@ struct llama_hparams {
     // file index of layer 0, non-zero when only a layer range is loaded
     uint32_t il_offset = 0;
 
+    // nodea: the whole-model block count, captured before apply_layer_range overwrites
+    // n_layer_all with the range size. 0 when no range is applied (whole-model load).
+    // Used to tell a tail slice (layer_end == n_layer_whole) from a head/middle.
+    uint32_t n_layer_whole = 0;
+
     // layer il reads the KV cache of layer kv_source_impl[il] (own cache if equal to il)
     std::array<uint32_t, LLAMA_MAX_LAYERS> kv_source_impl;
 

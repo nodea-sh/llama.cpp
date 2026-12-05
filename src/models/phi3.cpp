@@ -172,6 +172,7 @@ llama_model_phi3::graph<iswa>::graph(const llm_graph_params & params) : llm_grap
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
+    if (model.output != nullptr) {
     cur = build_lora_mm(model.output, cur, model.output_s);
 
     if (model.output_b != nullptr) {
@@ -180,6 +181,7 @@ llama_model_phi3::graph<iswa>::graph(const llm_graph_params & params) : llm_grap
     }
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+    }
 }
 
 // Explicit template instantiations
