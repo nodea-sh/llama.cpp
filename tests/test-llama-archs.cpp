@@ -1894,6 +1894,11 @@ static int test_layer_range(const std::string & arch_filter, const size_t seed, 
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) {
             continue;
         }
+        // nodea layer-range: this test builds its fixture by saving a synthetic model; skip archs
+        // the saver can't write on this base (matches the gate in save_models()).
+        if (!llama_arch_supports_save(arch)) {
+            continue;
+        }
         // one arch that is not supported, to check that the range is refused
         const bool supported = llama_arch_supports_layer_range(arch);
         if (!supported && arch != LLM_ARCH_GEMMA) {

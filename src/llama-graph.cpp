@@ -2716,12 +2716,17 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // we use ggml_build_forward_order to make the GET_ROWS ops stick at the beginning of the compute graph
     // this way the embeddings remain in the host buffer, and the GET_ROWS run before any other computations
     {
-        embd0 = ggml_get_rows(ctx0, tok_embd, inp->tokens);
-        ggml_build_forward_order(gf, embd0);
+        // nodea layer-range: a non-head slice (layer_start > 0) does not load tok_embd, so the
+        // token-lookup paths (embd0/embd2) cannot be built — only the raw-embeddings path (embd1)
+        // is valid. The caller must pass embeddings (ubatch.embd), not token ids.
+        if (tok_embd != nullptr) {
+            embd0 = ggml_get_rows(ctx0, tok_embd, inp->tokens);
+            ggml_build_forward_order(gf, embd0);
+        }
 
         embd1 = inp->embd;
 
-        if (has_mixed) {
+        if (has_mixed && tok_embd != nullptr) {
             embd2 = ggml_get_rows(ctx0, tok_embd, inp->mixed_tokens);
             ggml_build_forward_order(gf, embd2);
         }
@@ -2770,8 +2775,13 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // ref: https://github.com/ggml-org/llama.cpp/pull/18550
     std::array<ggml_tensor *, 3> inps = {};
 
+    // nodea layer-range: a non-head slice (no tok_embd) only has the raw-embeddings path (embd1);
+    // skip building/selecting the token-lookup paths, then fall through to the shared tail
+    // (embedding scale, inp registration) so a non-head is handled identically otherwise.
+    const bool no_tok_embd = (tok_embd == nullptr);
+
     // token embeddings path (ubatch.token != nullptr)
-    inps[0] = build_tok(embd0, inp->tokens);
+    inps[0] = no_tok_embd ? embd1 : build_tok(embd0, inp->tokens);
 
     // vector embeddings path (ubatch.embd != nullptr)
     inps[1] = embd1;
@@ -2779,7 +2789,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     assert(ggml_are_same_shape (inps[0], inps[1]));
     assert(ggml_are_same_stride(inps[0], inps[1]));
 
-    if (has_mixed) {
+    if (has_mixed && !no_tok_embd) {
         inp->mixed_slots = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_tok_rows);
         cb(inp->mixed_slots, "inp_mixed_slots", -1);
         ggml_set_input(inp->mixed_slots);
@@ -2796,9 +2806,10 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
         assert(ggml_are_same_stride(inps[0], inps[2]));
     }
 
-    const int idx = ubatch.is_mixed() ? 2 : ubatch.token ? 0 : 1;
+    // nodea layer-range: a non-head slice always uses the raw-embeddings path (idx 1)
+    const int idx = no_tok_embd ? 1 : (ubatch.is_mixed() ? 2 : ubatch.token ? 0 : 1);
 
-    ggml_tensor * cur = ggml_build_forward_select(gf, inps.data(), has_mixed ? 3 : 2, idx);
+    ggml_tensor * cur = ggml_build_forward_select(gf, inps.data(), (has_mixed && !no_tok_embd) ? 3 : 2, idx);
 
     if (n_embd_inp != n_embd) {
         cur = ggml_view_2d(ctx0, cur, n_embd, n_tokens, cur->nb[1], 0);

@@ -22,18 +22,22 @@ void llama_model_qwen3vl::load_arch_tensors(llama_model_loader &) {
         n_vocab_out = 3072;
     }
 
-    tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
-
-    // output
-    output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
-    output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_vocab_out}, TENSOR_NOT_REQUIRED);
-    // if output is NULL, init from the input tok embed
-    if (output == NULL) {
-        output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
+    if (is_head) {
+        tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
     }
 
-    // output rerank head
-    cls_out = create_tensor(tn(LLM_TENSOR_CLS_OUT, "weight"), {n_embd, hparams.n_cls_out}, TENSOR_NOT_REQUIRED);
+    // output
+    if (is_tail) {
+        output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
+        output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_vocab_out}, TENSOR_NOT_REQUIRED);
+        // if output is NULL, init from the input tok embed
+        if (output == NULL) {
+            output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
+        }
+
+        // output rerank head
+        cls_out = create_tensor(tn(LLM_TENSOR_CLS_OUT, "weight"), {n_embd, hparams.n_cls_out}, TENSOR_NOT_REQUIRED);
+    }
 
     for (int i = 0; i < n_layer; ++i) {
         auto & layer = layers[i];
@@ -151,6 +155,14 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
 
     cur = inpL;
 
+    // nodea layer-range: a non-tail slice (loader did not create output/output_norm) stops after
+    // the last layer and exposes hidden states; the output head runs only on the tail.
+    if (model.output == nullptr) {
+        cb(cur, "result_embd", -1);
+        res->t_embd = cur;
+        return;
+    }
+
     cur = build_norm(cur,
             model.output_norm, NULL,
             LLM_NORM_RMS, -1);
@@ -161,7 +173,7 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
     // lm_head
     cur = build_lora_mm(model.output, cur, model.output_s);
 
-    int64_t n_vocab_in  = model.tok_embd->ne[1];
+    int64_t n_vocab_in  = model.tok_embd ? model.tok_embd->ne[1] : model.output->ne[1];
     int64_t n_vocab_out = model.output->ne[1];
     if (n_vocab_in > n_vocab_out) {
         // case: Qwen3TTS model with codec_head as output

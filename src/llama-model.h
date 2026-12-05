@@ -1092,6 +1092,11 @@ const char * llm_type_name(llm_type type);
 #define LLAMA_LOAD_LOCALS \
     const int     n_layer        = hparams.n_layer();        GGML_UNUSED(n_layer); \
     const int     n_layer_all    = hparams.n_layer_all;      GGML_UNUSED(n_layer_all); \
+    /* nodea layer-range: slice role. A whole-model load (no range) is both head and tail. */ \
+    const bool    is_head        = (hparams.il_offset == 0); GGML_UNUSED(is_head); \
+    const bool    is_tail        = (params.layer_end == 0) || \
+                                   ((uint32_t) params.layer_end == hparams.il_offset + hparams.n_layer_all); \
+                                                             GGML_UNUSED(is_tail); \
     const int     n_layer_nextn  = hparams.n_layer_nextn;    GGML_UNUSED(n_layer_nextn); \
     const int64_t n_head         = hparams.n_head();         GGML_UNUSED(n_head); \
     const int64_t n_head_kv      = hparams.n_head_kv();      GGML_UNUSED(n_head_kv); \
