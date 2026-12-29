@@ -1145,6 +1145,7 @@ struct llama_model_base : public llama_model {
 
     llama_model * model;
     llama_model_loader * ml = nullptr;
+    ggml_context_ptr ctx_absent; // tensors a layer range leaves out, never allocated
     const LLM_TN tn;
 
     // llama_model_loader is not yet defined at this point, so we will set it after construction

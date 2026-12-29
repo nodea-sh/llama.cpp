@@ -2857,7 +2857,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
 // input embeddings with optional lora
 ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float tok_scale) const {
-    const int64_t n_embd_inp = hparams.n_embd_inp();
+    // past the first layers of the model, the input goes in at a layer output instead of here
+    const int64_t n_embd_inp = hparams.layer_range.is_head() ? hparams.n_embd_inp() : hparams.n_embd;
     const int64_t n_embd     = hparams.n_embd;
 
     assert(n_embd_inp >= n_embd);

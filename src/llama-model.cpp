@@ -7,6 +7,7 @@
 #include "llama-mmap.h"
 #include "llama-cparams.h"
 #include "llama-model-loader.h"
+#include "llama-layer-range-graph.h"
 
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
@@ -1832,6 +1833,8 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     // per-arch hparams
     load_arch_hparams(ml);
 
+    llama_layer_range_apply(ml, hparams);
+
     pimpl->n_bytes = ml.n_bytes;
 
     pimpl->desc_str = arch_name() + " " + type_name() + " " + ml.ftype_name();
@@ -2029,7 +2032,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         post_arch_tensors(ml);
     }
 
-    ml.done_getting_tensors();
+    ml.done_getting_tensors(hparams.layer_range.active());
 
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
@@ -2567,6 +2570,9 @@ void llama_model_base::load_tensors_hadamard() {
 }
 
 ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+    if (!llama_layer_range_holds(ml, hparams.layer_range, tn, flags)) {
+        return llama_layer_range_absent_tensor(ml, hparams.layer_range, ctx_absent, tn, ne, flags);
+    }
     const buft_list_t * buft_list_layer = nullptr;
     if (tn.bid != -1) {
         // blocks that are not model layers (e.g. the blocks of a head) go with the output
@@ -2574,7 +2580,7 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
     }
     ggml_tensor * t = ml.create_tensor(
         hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, pimpl->dev_output.buft_list, buft_list_layer,
-        tn, ne, flags);
+        llama_layer_range_file_tn(hparams.layer_range, tn), ne, flags);
 
     if (tn.suffix == nullptr || strcmp(tn.suffix, "weight") != 0 || (flags & llama_model_loader::TENSOR_NO_SCALE)) {
         return t;
@@ -2593,7 +2599,7 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         { "input_scale", &w_scales.input_scale },
     };
     for (const auto & [suffix, map] : scale_suffixes) {
-        const LLM_TN_IMPL tn_s(tn.arch, tn.tensor, suffix, tn.bid, tn.xid);
+        const LLM_TN_IMPL tn_s = llama_layer_range_file_tn(hparams.layer_range, LLM_TN_IMPL(tn.arch, tn.tensor, suffix, tn.bid, tn.xid));
         const std::string name = tn_s.str();
         const ggml_tensor * meta = ml.get_tensor_meta(name.c_str());
         const int64_t * ne = nullptr;
@@ -3211,7 +3217,7 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
     }
 
     if (hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
-        GGML_ASSERT(hparams.is_swa_any());
+        GGML_ASSERT(hparams.is_swa_any() || hparams.layer_range.active());
 
         return new llama_kv_cache_iswa(
                 *this,
@@ -3262,7 +3268,9 @@ llama_model::memory_layers llama_model::get_memory_layers_trunk() const {
 }
 
 ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
-    std::unique_ptr<llm_graph_context> llm = build_arch_graph(params);
+    llama_layer_range_cut layer_range_cut(hparams, params);
+    std::unique_ptr<llm_graph_context> llm = build_arch_graph(layer_range_cut.params);
+    layer_range_cut.apply(*llm->res);
 
     // add on pooling layer
     llm->build_pooling(cls, cls_b, cls_out, cls_out_b, cls_norm);

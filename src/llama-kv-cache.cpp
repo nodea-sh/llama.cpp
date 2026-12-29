@@ -175,6 +175,8 @@ llama_kv_cache::llama_kv_cache(
     const char * file_dir = (other || mmap_dir == nullptr || mmap_dir[0] == '\0') ? nullptr : mmap_dir;
     ggml_context_ptr ctx_file;
 
+    int32_t il_outside_src = -1;
+
     for (uint32_t il = 0; il < n_layer; il++) {
         if (!hparams.has_kv(il)) {
             LLAMA_LOG_DEBUG("%s: layer %3d: does not have KV cache\n", __func__, il);
@@ -184,6 +186,19 @@ llama_kv_cache::llama_kv_cache(
         if (filter && !filter(il)) {
             LLAMA_LOG_DEBUG("%s: layer %3d: filtered\n", __func__, il);
             continue;
+        }
+
+        if (hparams.layer_range.is_outside(il)) {
+            // never computed: it can stand on the cells of any layer of the same size
+            for (uint32_t j = il + 1; j < n_layer && il_outside_src < 0; j++) {
+                if (hparams.has_kv(j) && (!filter || filter(j)) &&
+                        hparams.n_embd_k_gqa(j) == hparams.n_embd_k_gqa(il) && hparams.n_embd_v_gqa(j) == hparams.n_embd_v_gqa(il)) {
+                    il_outside_src = j;
+                }
+            }
+            if (il_outside_src >= 0) {
+                continue;
+            }
         }
 
         if (share && other) {
@@ -277,6 +292,10 @@ llama_kv_cache::llama_kv_cache(
         map_layer_ids[il] = layers.size();
 
         layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
+    }
+
+    if (il_outside_src >= 0) {
+        map_layer_ids[0] = map_layer_ids[il_outside_src];
     }
 
     if (reuse) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "llama-layer-range.h"
 #include "llama.h"
 
 #include <array>
@@ -58,6 +59,8 @@ struct llama_hparams_convnext {
 };
 
 struct llama_hparams {
+    llama_layer_range layer_range; // set when only some layers are loaded
+
     // note: use the `_impl` suffix to avoid name conflict between members and getters
     //       for example: n_embd_out() vs n_embd_out_impl
 
