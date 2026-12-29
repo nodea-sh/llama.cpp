@@ -1,0 +1,284 @@
+// A model loaded in parts gives the same logits as the whole model, holds only its own layers, and uses the same fused ops.
+//
+// usage: test-layer-range model.gguf          check one model
+//        test-layer-range dir/ supported.txt  check dir/<name>.gguf for every name in the list
+
+#include "ggml-backend.h"
+#include "ggml-cpp.h"
+#include "gguf.h"
+#include "llama-cpp.h"
+#include "llama.h"
+
+#include "../src/llama-ext.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+static constexpr double NMSE_MAX = 1e-6;
+static constexpr int    N_PROMPT = 96; // more than the sliding window of the generated models
+static constexpr int    N_DECODE = 16;
+
+struct capture {
+    std::string        name; // of the tensor to keep
+    std::vector<float> data;
+    int                n_flash_attn = 0;
+};
+
+static bool capture_cb(ggml_tensor * t, bool ask, void * user_data) {
+    auto * cap = (capture *) user_data;
+    const bool want = cap->name == t->name;
+    if (ask) {
+        cap->n_flash_attn += t->op == GGML_OP_FLASH_ATTN_EXT;
+        return want;
+    }
+    if (want) {
+        const size_t n = cap->data.size();
+        cap->data.resize(n + ggml_nelements(t));
+        ggml_backend_tensor_get(t, cap->data.data() + n, 0, ggml_nbytes(t));
+    }
+    return true;
+}
+
+struct part {
+    llama_model_ptr   model;
+    llama_context_ptr ctx;
+    capture           cap;
+
+    // layers [start, end), or the whole model with 0, 0
+    part(const std::string & path, int start, int end) {
+        llama_model_kv_override overrides[2] = {};
+        llama_model_params mparams = llama_model_default_params();
+        mparams.n_gpu_layers = 0;
+        if (start != 0 || end != 0) {
+            overrides[0].tag = LLAMA_KV_OVERRIDE_TYPE_STR;
+            snprintf(overrides[0].key,     sizeof(overrides[0].key),     "layer_range");
+            snprintf(overrides[0].val_str, sizeof(overrides[0].val_str), "%d:%d", start, end);
+            mparams.kv_overrides = overrides;
+        }
+        model.reset(llama_model_load_from_file(path.c_str(), mparams));
+        if (!model) {
+            throw std::runtime_error("cannot load");
+        }
+        cap.name = "l_out-" + std::to_string(llama_model_n_layer(model.get()) - 1);
+
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx             = 256;
+        cparams.n_ubatch          = 128;
+        cparams.n_threads         = 1;
+        cparams.n_threads_batch   = 1;
+        cparams.cb_eval           = capture_cb;
+        cparams.cb_eval_user_data = &cap;
+        ctx.reset(llama_init_from_model(model.get(), cparams));
+        if (!ctx) {
+            throw std::runtime_error("cannot create a context");
+        }
+    }
+
+    part(const part &) = delete;
+
+    // runs tokens, or the hidden states of the part before
+    void decode(const std::vector<llama_token> & tokens, int pos0, const std::vector<float> * hidden) {
+        const int n_tokens = tokens.size();
+        const int n_embd   = llama_model_n_embd_inp(model.get());
+        if (hidden && (int) hidden->size() != n_tokens*n_embd) {
+            throw std::runtime_error("hidden states with a wrong size");
+        }
+        // hidden states of a model with multi-axis positions need 4 positions per token
+        const auto rope   = llama_model_rope_type(model.get());
+        const int  n_axes = hidden && (rope == LLAMA_ROPE_TYPE_MROPE || rope == LLAMA_ROPE_TYPE_IMROPE) ? 3 : 1;
+
+        std::vector<llama_pos>      pos(4*n_tokens, 0);
+        std::vector<int32_t>        n_seq_id(n_tokens, 1);
+        llama_seq_id                seq_id = 0;
+        std::vector<llama_seq_id *> seq_ids(n_tokens, &seq_id);
+        std::vector<int8_t>         output(n_tokens, 1);
+        for (int i = 0; i < n_axes*n_tokens; i++) {
+            pos[i] = pos0 + i % n_tokens;
+        }
+        llama_batch batch = {
+            n_tokens,
+            hidden ? nullptr : const_cast<llama_token *>(tokens.data()),
+            hidden ? const_cast<float *>(hidden->data()) : nullptr,
+            pos.data(), n_seq_id.data(), seq_ids.data(), output.data(),
+        };
+        cap.data.clear();
+        if (llama_decode(ctx.get(), batch) != 0) {
+            throw std::runtime_error("decode failed");
+        }
+    }
+
+    std::vector<float> logits(int n_tokens) const {
+        const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
+        std::vector<float> res;
+        for (int i = 0; i < n_tokens; i++) {
+            const float * l = llama_get_logits_ith(ctx.get(), i);
+            if (!l) {
+                throw std::runtime_error("no logits");
+            }
+            res.insert(res.end(), l, l + n_vocab);
+        }
+        return res;
+    }
+
+    // bytes of weights and of KV cache
+    std::pair<size_t, size_t> memory() const {
+        std::pair<size_t, size_t> res;
+        for (const auto & [buft, data] : llama_get_memory_breakdown(ctx.get())) {
+            res.first  += data.model;
+            res.second += data.context;
+        }
+        return res;
+    }
+};
+
+struct step {
+    std::vector<llama_token> tokens;
+    std::vector<float>       logits;
+};
+
+static double nmse(const std::vector<float> & a, const std::vector<float> & b) {
+    double err = 0.0;
+    double ref = 0.0;
+    for (size_t i = 0; i < a.size(); i++) {
+        err += (a[i] - b[i])*(a[i] - b[i]);
+        ref += a[i]*a[i];
+    }
+    return a.size() == b.size() && std::isfinite(err) && ref > 0.0 ? err/ref : INFINITY;
+}
+
+// the most that layers [start, end) can take: their tensors, those outside the layers, and padding
+static size_t weights_max(const std::string & path, int start, int end) {
+    gguf_context_ptr gguf(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+    size_t res = 0;
+    for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
+        int il = -1;
+        if (sscanf(gguf_get_tensor_name(gguf.get(), i), "blk.%d.", &il) != 1 || (il >= start && il < end)) {
+            res += gguf_get_tensor_size(gguf.get(), i) + 256;
+        }
+    }
+    return res;
+}
+
+// throws at the first difference, returns the worst error
+static double check_cuts(const std::string & path, const std::vector<int> & bounds, const part & whole, const std::vector<step> & steps) {
+    std::vector<std::unique_ptr<part>> parts;
+    size_t kv_size = 0;
+    for (size_t i = 0; i + 1 < bounds.size(); i++) {
+        parts.push_back(std::make_unique<part>(path, bounds[i], bounds[i + 1]));
+        const auto [weights, kv] = parts.back()->memory();
+        if (weights > weights_max(path, bounds[i], bounds[i + 1])) {
+            throw std::runtime_error("a part holds weights of other layers");
+        }
+        kv_size += kv;
+    }
+    // the empty layer in front of a part has a cache of its own only when no layer of the part has the same kind of cache
+    const size_t kv_max = whole.memory().second + (parts.size() - 1)*part(path, 0, 1).memory().second;
+    if (kv_size > kv_max + 4096*parts.size()) {
+        throw std::runtime_error("the parts have a KV cache of " + std::to_string(kv_size) + " bytes, more than " + std::to_string(kv_max));
+    }
+
+    double worst = 0.0;
+    int    pos   = 0;
+    for (const auto & s : steps) {
+        const std::vector<float> * hidden = nullptr;
+        for (auto & p : parts) {
+            p->decode(s.tokens, pos, hidden);
+            hidden = &p->cap.data;
+        }
+        worst = std::max(worst, nmse(s.logits, parts.back()->logits(s.tokens.size())));
+        if (worst > NMSE_MAX) {
+            throw std::runtime_error("wrong logits at position " + std::to_string(pos) + ", error " + std::to_string(worst));
+        }
+        pos += s.tokens.size();
+    }
+
+    int n_flash_attn = 0;
+    for (const auto & p : parts) {
+        n_flash_attn += p->cap.n_flash_attn;
+    }
+    if (n_flash_attn != whole.cap.n_flash_attn) {
+        throw std::runtime_error("the parts do not use flash attention like the whole model");
+    }
+    return worst;
+}
+
+static bool check_model(const std::string & path) {
+    std::string where = "whole";
+    try {
+        part whole(path, 0, 0);
+        whole.cap.name.clear();
+
+        const int n_layer = llama_model_n_layer(whole.model.get());
+        const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(whole.model.get()));
+
+        // a prompt, then token by token
+        std::vector<step> steps;
+        std::vector<llama_token> tokens(N_PROMPT);
+        for (int i = 0; i < N_PROMPT; i++) {
+            tokens[i] = (i*37 + 11) % std::min(n_vocab, 128);
+        }
+        int pos = 0;
+        for (int i = 0; i <= N_DECODE; i++) {
+            whole.decode(tokens, pos, nullptr);
+            steps.push_back({ tokens, whole.logits(tokens.size()) });
+            pos += tokens.size();
+            const auto last = steps.back().logits.end() - n_vocab;
+            tokens = { (llama_token) (std::max_element(last, last + n_vocab) - last) };
+        }
+
+        std::vector<std::vector<int>> cuts;
+        for (int k = 1; k < n_layer; k++) {
+            cuts.push_back({ 0, k, n_layer });
+        }
+        if (n_layer > 2) {
+            const int k = n_layer/3;
+            cuts.push_back({ 0, k, std::max(k + 1, 2*n_layer/3), n_layer });
+        }
+        double worst = 0.0;
+        for (const auto & bounds : cuts) {
+            where = "cut at";
+            for (size_t i = 1; i + 1 < bounds.size(); i++) {
+                where += " " + std::to_string(bounds[i]);
+            }
+            worst = std::max(worst, check_cuts(path, bounds, whole, steps));
+        }
+        printf("OK    %s: %zu cuts, worst error %.1e\n", path.c_str(), cuts.size(), worst);
+        return !cuts.empty();
+    } catch (const std::exception & err) {
+        printf("FAIL  %s: %s: %s\n", path.c_str(), where.c_str(), err.what());
+        return false;
+    }
+}
+
+int main(int argc, char ** argv) {
+    if (argc != 2 && argc != 3) {
+        fprintf(stderr, "usage: %s model.gguf | dir/ supported.txt\n", argv[0]);
+        return 2;
+    }
+    setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
+    llama_log_set([](ggml_log_level level, const char * text, void *) {
+        if (level == GGML_LOG_LEVEL_ERROR) {
+            fputs(text, stderr);
+        }
+    }, nullptr);
+    if (argc == 2) {
+        return check_model(argv[1]) ? 0 : 1;
+    }
+
+    std::ifstream list(argv[2]);
+    std::string name;
+    int n_ok     = 0;
+    int n_failed = 0;
+    while (list >> name) {
+        (check_model(std::string(argv[1]) + "/" + name + ".gguf") ? n_ok : n_failed)++;
+    }
+    printf("%d OK, %d failed\n", n_ok, n_failed);
+    return n_ok > 0 && n_failed == 0 ? 0 : 1;
+}
