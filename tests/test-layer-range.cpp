@@ -178,12 +178,45 @@ static size_t weights_max(const std::string & path, int start, int end) {
     return res;
 }
 
+struct temp_file {
+    std::string path;
+
+    explicit temp_file(std::string path) : path(std::move(path)) {}
+    temp_file(const temp_file &) = delete;
+    ~temp_file() { std::remove(path.c_str()); }
+};
+
+// a file without the tensors of the layers outside [start, end)
+static std::unique_ptr<temp_file> write_part(const std::string & path, int start, int end) {
+    ggml_context * ctx = nullptr;
+    gguf_context_ptr in(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ false, /*.ctx =*/ &ctx }));
+    ggml_context_ptr ctx_ptr(ctx);
+    gguf_context_ptr out(gguf_init_empty());
+    gguf_set_kv(out.get(), in.get());
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+        int il = -1;
+        if (gguf_find_tensor(in.get(), t->name) >= 0 && (sscanf(t->name, "blk.%d.", &il) != 1 || (il >= start && il < end))) {
+            gguf_add_tensor(out.get(), t);
+        }
+    }
+    auto res = std::make_unique<temp_file>(path + "." + std::to_string(start) + ".part");
+    if (!gguf_write_to_file(out.get(), res->path.c_str(), false)) {
+        throw std::runtime_error("cannot write " + res->path);
+    }
+    return res;
+}
+
 // throws at the first difference, returns the worst error
 static double check_cuts(const std::string & path, const std::vector<int> & bounds, const part & whole, const std::vector<step> & steps) {
+    const bool part_files = bounds.size() > 3; // two parts share the whole file, more have a file each
+    std::vector<std::unique_ptr<temp_file>> files;
     std::vector<std::unique_ptr<part>> parts;
     size_t kv_size = 0;
     for (size_t i = 0; i + 1 < bounds.size(); i++) {
-        parts.push_back(std::make_unique<part>(path, bounds[i], bounds[i + 1]));
+        if (part_files) {
+            files.push_back(write_part(path, bounds[i], bounds[i + 1]));
+        }
+        parts.push_back(std::make_unique<part>(part_files ? files.back()->path : path, bounds[i], bounds[i + 1]));
         const auto [weights, kv] = parts.back()->memory();
         if (weights > weights_max(path, bounds[i], bounds[i + 1])) {
             throw std::runtime_error("a part holds weights of other layers");

@@ -135,7 +135,10 @@ ggml_tensor * llama_layer_range_absent_tensor(llama_model_loader & ml, const lla
         const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
     const std::string name = llama_layer_range_file_tn(range, tn).str();
     const ggml_tensor * meta = ml.get_tensor_meta(name.c_str());
-    // a file that holds only the range has no such tensor: the shape is enough
+    // a file that holds only the range has no such tensor. Its layers tell whether the model has it, and the shape is enough
+    for (uint32_t il = range.start; tn.bid >= 0 && meta == nullptr && il < range.end; ++il) {
+        meta = ml.get_tensor_meta(LLM_TN_IMPL(tn.arch, tn.tensor, tn.suffix, il, tn.xid).str().c_str());
+    }
     if ((meta == nullptr && (flags & llama_model_loader::TENSOR_NOT_REQUIRED)) || (flags & llama_model_loader::TENSOR_SKIP)) {
         return nullptr;
     }
