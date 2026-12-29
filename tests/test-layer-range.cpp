@@ -1,7 +1,8 @@
 // A model loaded in parts gives the same logits as the whole model, holds only its own layers, and uses the same fused ops.
 //
 // usage: test-layer-range model.gguf          check one model
-//        test-layer-range dir/ supported.txt  check dir/<name>.gguf for every name in the list
+//        test-layer-range dir/ supported.txt  check dir/<name>.gguf for every name in the list. The other models in dir/ must
+//                                             refuse the cuts that do not work
 
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
@@ -15,8 +16,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -24,6 +27,10 @@
 static constexpr double NMSE_MAX = 1e-6;
 static constexpr int    N_PROMPT = 96; // more than the sliding window of the generated models
 static constexpr int    N_DECODE = 16;
+
+struct refused : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 struct capture {
     std::string        name; // of the tensor to keep
@@ -64,7 +71,12 @@ struct part {
         }
         model.reset(llama_model_load_from_file(path.c_str(), mparams));
         if (!model) {
-            throw std::runtime_error("cannot load");
+            throw refused("cannot load");
+        }
+        char range[32] = "";
+        llama_model_meta_val_str(model.get(), "layer_range", range, sizeof(range));
+        if (strcmp(range, overrides[0].val_str) != 0) {
+            throw std::runtime_error("the model does not say which layers it holds");
         }
         cap.name = "l_out-" + std::to_string(llama_model_n_layer(model.get()) - 1);
 
@@ -77,7 +89,7 @@ struct part {
         cparams.cb_eval_user_data = &cap;
         ctx.reset(llama_init_from_model(model.get(), cparams));
         if (!ctx) {
-            throw std::runtime_error("cannot create a context");
+            throw refused("cannot create a context");
         }
     }
 
@@ -209,7 +221,7 @@ static double check_cuts(const std::string & path, const std::vector<int> & boun
     return worst;
 }
 
-static bool check_model(const std::string & path) {
+static bool check_model(const std::string & path, bool supported) {
     std::string where = "whole";
     try {
         part whole(path, 0, 0);
@@ -241,17 +253,29 @@ static bool check_model(const std::string & path) {
             const int k = n_layer/3;
             cuts.push_back({ 0, k, std::max(k + 1, 2*n_layer/3), n_layer });
         }
-        double worst = 0.0;
+        double worst     = 0.0;
+        int    n_refused = 0;
         for (const auto & bounds : cuts) {
             where = "cut at";
             for (size_t i = 1; i + 1 < bounds.size(); i++) {
                 where += " " + std::to_string(bounds[i]);
             }
-            worst = std::max(worst, check_cuts(path, bounds, whole, steps));
+            try {
+                worst = std::max(worst, check_cuts(path, bounds, whole, steps));
+            } catch (const refused &) {
+                if (supported) {
+                    throw;
+                }
+                n_refused++;
+            }
         }
-        printf("OK    %s: %zu cuts, worst error %.1e\n", path.c_str(), cuts.size(), worst);
+        printf("OK    %s: %zu cuts, %d refused, worst error %.1e\n", path.c_str(), cuts.size(), n_refused, worst);
         return !cuts.empty();
     } catch (const std::exception & err) {
+        if (!supported && where == "whole") {
+            printf("SKIP  %s: %s\n", path.c_str(), err.what()); // not a model that runs on its own
+            return true;
+        }
         printf("FAIL  %s: %s: %s\n", path.c_str(), where.c_str(), err.what());
         return false;
     }
@@ -269,15 +293,22 @@ int main(int argc, char ** argv) {
         }
     }, nullptr);
     if (argc == 2) {
-        return check_model(argv[1]) ? 0 : 1;
+        return check_model(argv[1], true) ? 0 : 1;
     }
 
     std::ifstream list(argv[2]);
+    std::set<std::string> supported;
     std::string name;
     int n_ok     = 0;
     int n_failed = 0;
     while (list >> name) {
-        (check_model(std::string(argv[1]) + "/" + name + ".gguf") ? n_ok : n_failed)++;
+        supported.insert(name);
+        (check_model(std::string(argv[1]) + "/" + name + ".gguf", true) ? n_ok : n_failed)++;
+    }
+    for (const auto & file : std::filesystem::directory_iterator(argv[1])) {
+        if (file.path().extension() == ".gguf" && supported.count(file.path().stem().string()) == 0) {
+            (check_model(file.path().string(), false) ? n_ok : n_failed)++;
+        }
     }
     printf("%d OK, %d failed\n", n_ok, n_failed);
     return n_ok > 0 && n_failed == 0 ? 0 : 1;

@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <initializer_list>
+#include <string>
+#include <unordered_map>
 
 struct ggml_tensor;
 struct llama_hparams;
@@ -30,8 +32,8 @@ struct llama_layer_range {
     uint32_t n_extra() const { return is_head() ? 0 : 1; }
 };
 
-// read the range and keep only its layers in the hparams
-void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams);
+// read the range and keep only its layers in the hparams. The range that is loaded goes to the model metadata "layer_range"
+void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams, std::unordered_map<std::string, std::string> & meta);
 
 // whether the range holds this tensor
 bool llama_layer_range_holds(llama_model_loader & ml, const llama_layer_range & range, const LLM_TN_IMPL & tn, int flags);

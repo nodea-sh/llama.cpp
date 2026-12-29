@@ -19,9 +19,11 @@
 static const std::vector<llm_arch> unsupported_archs = {
     LLM_ARCH_BEAM,
     LLM_ARCH_COGVLM,
+    LLM_ARCH_DEEPSEEK41,
     LLM_ARCH_ERNIE4_5_MOE,
     LLM_ARCH_HRM_TEXT,
     LLM_ARCH_HY_V4_FLASH,
+    LLM_ARCH_LIMITE,
     LLM_ARCH_LLAMA4,
     LLM_ARCH_METIS16,
     LLM_ARCH_MINICPM3,
@@ -30,7 +32,7 @@ static const std::vector<llm_arch> unsupported_archs = {
     LLM_ARCH_QWEN4EXP,
 };
 
-void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams) {
+void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams, std::unordered_map<std::string, std::string> & meta) {
     std::string value;
     if (!ml.get_key(std::string("layer_range"), value, false)) {
         return;
@@ -51,6 +53,9 @@ void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams) {
     }
     if (hparams.n_layer_decision > 0 || hparams.router_layer >= 0) {
         throw std::runtime_error("layer range not supported for models with decision or router layers");
+    }
+    if (hparams.n_embd_per_layer > 0) {
+        throw std::runtime_error("layer range not supported for models with an embedding per layer");
     }
     if (start >= end || end > n_whole) {
         throw std::runtime_error(format("invalid layer range [%u, %u) for a model with %u layers", start, end, n_whole));
@@ -94,6 +99,7 @@ void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams) {
     hparams.n_layer_all        = end - start + extra;
     hparams.n_layer_nextn      = 0;
     hparams.layer_range        = range;
+    meta["layer_range"]        = format("%u:%u", start, end);
     if (start > 0) {
         // the input is the output of a layer, which can hold several streams
         hparams.n_embd_inp_impl = hparams.n_embd*std::max(1u, hparams.dsv4_hc_mult);

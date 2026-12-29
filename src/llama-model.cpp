@@ -1833,7 +1833,7 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     // per-arch hparams
     load_arch_hparams(ml);
 
-    llama_layer_range_apply(ml, hparams);
+    llama_layer_range_apply(ml, hparams, gguf_kv);
 
     pimpl->n_bytes = ml.n_bytes;
 
