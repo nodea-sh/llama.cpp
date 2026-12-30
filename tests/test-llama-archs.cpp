@@ -685,7 +685,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         }
 
         // the PLE history lives in the recurrent cache, so it must sit on a linear attention layer
-        ms.add_kv(LLM_KV_PLE_LAYERS,                  std::vector<uint32_t>({ 0 }));
+        // real models do not read the table on the first layer, and test-layer-range needs a cut in front of the one that does
+        ms.add_kv(LLM_KV_PLE_LAYERS,                  std::vector<uint32_t>({ n_layer_env ? 2u : 0u }));
         ms.add_kv(LLM_KV_PLE_NGRAM_SIZE,              ple_ngram_size);
         ms.add_kv(LLM_KV_PLE_HEADS_PER_NGRAM,         ple_heads_per_ngram);
         ms.add_kv(LLM_KV_PLE_CONV_KERNEL,             uint32_t(4));

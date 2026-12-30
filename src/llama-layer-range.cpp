@@ -30,7 +30,6 @@ static const std::vector<llm_arch> unsupported_archs = {
     LLM_ARCH_MINICPM3,
     LLM_ARCH_MINIMAX_01,
     LLM_ARCH_NANBEIGE,
-    LLM_ARCH_QWEN4EXP,
 };
 
 // every lookup of a tensor by name must find the layer that the range numbers so, also those in the code of an arch
@@ -85,7 +84,7 @@ void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams, s
     if (hparams.n_layer_decision > 0 || hparams.router_layer >= 0) {
         throw std::runtime_error("layer range not supported for models with decision or router layers");
     }
-    if (hparams.n_embd_per_layer > 0) {
+    if (hparams.n_embd_per_layer > 0 && hparams.ple_n_heads == 0) {
         throw std::runtime_error("layer range not supported for models with an embedding per layer");
     }
     if (start >= end || end > n_whole) {
@@ -95,6 +94,18 @@ void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams, s
     uint32_t hadamard = 0;
     if (ml.get_key(LLM_KV_PRISM_HADAMARD_VERSION, hadamard, false)) {
         throw std::runtime_error("layer range not supported for models with Hadamard-folded weights"); // named by layer in the metadata
+    }
+
+    // a table that some layers read with the tokens: only the first part has the tokens, so it must hold all those layers
+    if (hparams.ple_n_heads > 0 && start > 0) {
+        for (uint32_t il = start; il < n_whole; ++il) {
+            if (hparams.is_ple(il)) {
+                throw std::runtime_error(format("layer range not supported: layer %u reads a table with the tokens, so the first part must hold it", il));
+            }
+        }
+        hparams.is_ple_impl.reset();
+        hparams.ple_n_heads      = 0;
+        hparams.n_embd_per_layer = 0;
     }
 
     const llama_layer_range range = { start, end, n_whole };
@@ -137,10 +148,14 @@ void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams, s
     hparams.n_layer_nextn      = 0;
     hparams.layer_range        = range;
     meta["layer_range"]        = format("%u:%u", start, end);
+    // between two parts goes the output of a layer, one row per token with all the streams of the layer
+    const uint32_t n_embd_row = hparams.n_embd*std::max(1u, hparams.dsv4_hc_mult);
     if (start > 0) {
-        // the input is the output of a layer, which can hold several streams
-        hparams.n_embd_inp_impl = hparams.n_embd*std::max(1u, hparams.dsv4_hc_mult);
+        hparams.n_embd_inp_impl = n_embd_row;
         hparams.n_deepstack_layers = 0;
+    }
+    if (end < n_whole) {
+        hparams.n_embd_out_impl = n_embd_row;
     }
 }
 
@@ -266,11 +281,21 @@ void llama_layer_range_cut::apply(llm_graph_result & res) const {
                 ggml_set_name(t, "");
             }
         }
-        ggml_set_name(*it, name.c_str());
+        ggml_tensor * out = *it;
+        nodes.erase(it + 1, nodes.end());
+        const int64_t n_embd_row = hparams.n_embd_out();
+        if (ggml_nelements(out) != n_embd_row*params.ubatch.n_tokens) {
+            throw std::runtime_error(format("layer range not supported: '%s' is not a plain hidden state", out->name));
+        }
+        if (out->ne[0] != n_embd_row) {
+            out = ggml_reshape_2d(res.get_ctx(), out, n_embd_row, params.ubatch.n_tokens);
+            nodes.push_back(out);
+            flags.emplace_back(out, out->flags | GGML_TENSOR_FLAG_COMPUTE);
+        }
+        ggml_set_name(out, name.c_str());
         res.t_logits  = nullptr;
         res.t_h_nextn = nullptr;
-        res.t_embd   = *it;
-        nodes.erase(it + 1, nodes.end());
+        res.t_embd   = out;
     }
     if (!range.is_head()) {
         const auto it = find(0);

@@ -47,6 +47,7 @@ static bool capture_cb(ggml_tensor * t, bool ask, void * user_data) {
         return want;
     }
     if (want) {
+        GGML_ASSERT(ggml_n_dims(t) <= 2 && "the output of a part is one row per token");
         const size_t n = cap->data.size();
         cap->data.resize(n + ggml_nelements(t));
         ggml_backend_tensor_get(t, cap->data.data() + n, 0, ggml_nbytes(t));
@@ -132,6 +133,9 @@ struct part {
         if (llama_decode(ctx.get(), batch) != 0) {
             throw std::runtime_error("decode failed");
         }
+        if (!cap.data.empty() && (int) cap.data.size() != n_tokens*llama_model_n_embd_out(model.get())) {
+            throw std::runtime_error("the model does not say how wide its hidden states are");
+        }
     }
 
     std::vector<float> logits(int n_tokens) const {
@@ -173,13 +177,18 @@ static double nmse(const std::vector<float> & a, const std::vector<float> & b) {
     return a.size() == b.size() && std::isfinite(err) && ref > 0.0 ? err/ref : INFINITY;
 }
 
-// the most that layers [start, end) can take: their tensors, those outside the layers, and padding
+// the most that layers [start, end) can take: their tensors, those outside the layers, and padding.
+// Only the first part has the tokens, so no other holds the table that is read with them
 static size_t weights_max(const std::string & path, int start, int end) {
     gguf_context_ptr gguf(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
     size_t res = 0;
     for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
+        const char * name = gguf_get_tensor_name(gguf.get(), i);
         int il = -1;
-        if (sscanf(gguf_get_tensor_name(gguf.get(), i), "blk.%d.", &il) != 1 || (il >= start && il < end)) {
+        if (start > 0 && strcmp(name, "per_layer_token_embd.weight") == 0) {
+            continue;
+        }
+        if (sscanf(name, "blk.%d.", &il) != 1 || (il >= start && il < end)) {
             res += gguf_get_tensor_size(gguf.get(), i) + 256;
         }
     }
@@ -270,6 +279,9 @@ static double check_cuts(const std::string & path, const std::vector<int> & boun
             files.push_back(write_part(path, bounds[i], bounds[i + 1]));
         }
         parts.push_back(std::make_unique<part>(part_files ? files.back()->path : path, bounds[i], bounds[i + 1]));
+        if (i + 2 == bounds.size()) {
+            parts.back()->cap.name.clear(); // the last part hands nothing on
+        }
         const auto [weights, kv] = parts.back()->memory();
         if (weights > weights_max(path, bounds[i], bounds[i + 1])) {
             throw std::runtime_error("a part holds weights of other layers");
@@ -307,6 +319,21 @@ static double check_cuts(const std::string & path, const std::vector<int> & boun
     return worst;
 }
 
+// the fewest layers the first part can have: all those that read the table of the tokens
+static int first_part_min(const std::string & path) {
+    gguf_context_ptr gguf(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+    const int64_t arch = gguf_find_key(gguf.get(), "general.architecture");
+    const int64_t key  = gguf_find_key(gguf.get(), (std::string(gguf_get_val_str(gguf.get(), arch)) + ".ple.layers").c_str());
+    int res = 1;
+    if (key >= 0) {
+        const auto * layers = (const uint32_t *) gguf_get_arr_data(gguf.get(), key);
+        for (size_t i = 0; i < gguf_get_arr_n(gguf.get(), key); i++) {
+            res = std::max(res, (int) layers[i] + 1);
+        }
+    }
+    return res;
+}
+
 static bool check_model(const std::string & path, bool supported) {
     std::string where = "whole";
     try {
@@ -315,6 +342,8 @@ static bool check_model(const std::string & path, bool supported) {
 
         const int n_layer = llama_model_n_layer(whole.model.get());
         const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(whole.model.get()));
+
+        const int n_first = supported ? first_part_min(path) : 1;
 
         // a prompt, then token by token
         std::vector<step> steps;
@@ -336,7 +365,7 @@ static bool check_model(const std::string & path, bool supported) {
             cuts.push_back({ 0, k, n_layer });
         }
         if (n_layer > 2) {
-            const int k = n_layer/3;
+            const int k = std::max(n_layer/3, n_first);
             cuts.push_back({ 0, k, std::max(k + 1, 2*n_layer/3), n_layer });
         }
         double worst     = 0.0;
@@ -349,10 +378,14 @@ static bool check_model(const std::string & path, bool supported) {
             try {
                 worst = std::max(worst, check_cuts(path, bounds, whole, steps));
             } catch (const refused &) {
-                if (supported) {
+                if (supported && bounds[1] >= n_first) {
                     throw;
                 }
                 n_refused++;
+                continue;
+            }
+            if (bounds[1] < n_first) {
+                throw std::runtime_error("this cut must be refused");
             }
         }
         printf("OK    %s: %zu cuts, %d refused, worst error %.1e\n", path.c_str(), cuts.size(), n_refused, worst);

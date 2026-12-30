@@ -118,6 +118,7 @@ qwen3next-moe
 qwen3tts-dense
 qwen3vl-dense
 qwen3vlmoe-moe
+qwen4exp-moe
 raon1-moe
 refact-dense
 refact-moe
