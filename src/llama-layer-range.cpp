@@ -33,6 +33,32 @@ static const std::vector<llm_arch> unsupported_archs = {
     LLM_ARCH_QWEN4EXP,
 };
 
+// every lookup of a tensor by name must find the layer that the range numbers so, also those in the code of an arch
+static void renumber_tensors(llama_model_loader & ml, const llama_layer_range & range) {
+    decltype(ml.weights_map) kept;
+    decltype(ml.weights_map) outside; // the extra layer
+    for (const auto & it : ml.weights_map) {
+        uint32_t il = 0;
+        int      n  = 0;
+        if (std::sscanf(it.first.c_str(), "blk.%u%n.", &il, &n) != 1) {
+            kept.insert(it);
+            continue;
+        }
+        const std::string rest = it.first.substr(n);
+        if (il >= range.start && il < range.end) {
+            const std::string name = "blk." + std::to_string(il - range.start + range.n_extra()) + rest;
+            ggml_set_name(it.second.tensor, name.c_str()); // the loaded tensor takes its name from here
+            kept.emplace(name, it.second);
+        }
+        // a file that holds only the range has no first layer. The layers of the range tell which tensors the model has
+        if (!range.is_head() && (il == 0 || il >= range.start) && il < range.end) {
+            outside.emplace("blk.0" + rest, it.second);
+        }
+    }
+    kept.insert(outside.begin(), outside.end());
+    ml.weights_map = std::move(kept);
+}
+
 void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams, std::unordered_map<std::string, std::string> & meta) {
     std::string value;
     if (!ml.get_key(std::string("layer_range"), value, false)) {
@@ -66,8 +92,14 @@ void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams, s
         throw std::runtime_error(format("invalid layer range [%u, %u) for a model with %u layers", start, end, n_whole));
     }
 
+    uint32_t hadamard = 0;
+    if (ml.get_key(LLM_KV_PRISM_HADAMARD_VERSION, hadamard, false)) {
+        throw std::runtime_error("layer range not supported for models with Hadamard-folded weights"); // named by layer in the metadata
+    }
+
     const llama_layer_range range = { start, end, n_whole };
     const uint32_t          extra = range.n_extra();
+    renumber_tensors(ml, range);
 
     const auto shift = [&](auto & arr) {
         std::copy(arr.begin() + start, arr.begin() + end, arr.begin() + extra);
@@ -132,10 +164,6 @@ bool llama_layer_range_holds(llama_model_loader & ml, const llama_layer_range & 
     return range.is_head() && llm_tensor_info_for(tn.tensor).layer == LLM_TENSOR_LAYER_INPUT;
 }
 
-LLM_TN_IMPL llama_layer_range_file_tn(const llama_layer_range & range, const LLM_TN_IMPL & tn) {
-    return LLM_TN_IMPL(tn.arch, tn.tensor, tn.suffix, tn.bid <= 0 ? tn.bid : tn.bid + (int) (range.start - range.n_extra()), tn.xid);
-}
-
 void llama_layer_range_check_unused(const llama_model_loader & ml, const llama_layer_range & range) {
     if (!range.active()) {
         return;
@@ -148,7 +176,7 @@ void llama_layer_range_check_unused(const llama_model_loader & ml, const llama_l
     }
     for (const auto & it : ml.weights_map) {
         uint32_t il = 0;
-        if (std::sscanf(it.first.c_str(), "blk.%u.", &il) == 1 && il >= range.start && il < range.end && used.count(it.first) == 0) {
+        if (std::sscanf(it.first.c_str(), "blk.%u.", &il) == 1 && !range.is_outside(il) && used.count(it.first) == 0) {
             // the whole model would not load with an unused tensor: the arch reads the number of layers
             throw std::runtime_error(format("layer range not supported: layers [%u, %u) do not use '%s'",
                 range.start, range.end, it.first.c_str()));
@@ -156,14 +184,10 @@ void llama_layer_range_check_unused(const llama_model_loader & ml, const llama_l
     }
 }
 
-ggml_tensor * llama_layer_range_absent_tensor(llama_model_loader & ml, const llama_layer_range & range, ggml_context_ptr & ctx,
+ggml_tensor * llama_layer_range_absent_tensor(llama_model_loader & ml, ggml_context_ptr & ctx,
         const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
-    const std::string name = llama_layer_range_file_tn(range, tn).str();
+    const std::string name = tn.str();
     const ggml_tensor * meta = ml.get_tensor_meta(name.c_str());
-    // a file that holds only the range has no such tensor. Its layers tell whether the model has it, and the shape is enough
-    for (uint32_t il = range.start; tn.bid >= 0 && meta == nullptr && il < range.end; ++il) {
-        meta = ml.get_tensor_meta(LLM_TN_IMPL(tn.arch, tn.tensor, tn.suffix, il, tn.xid).str().c_str());
-    }
     if ((meta == nullptr && (flags & llama_model_loader::TENSOR_NOT_REQUIRED)) || (flags & llama_model_loader::TENSOR_SKIP)) {
         return nullptr;
     }

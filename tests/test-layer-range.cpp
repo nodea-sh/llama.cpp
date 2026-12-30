@@ -13,6 +13,7 @@
 #include "../src/llama-ext.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -213,6 +214,51 @@ static std::unique_ptr<temp_file> write_part(const std::string & path, int start
     return res;
 }
 
+// a model with these tensors in every layer, in place of those with the same name: some archs read a size or a feature from
+// the tensors in the file, and the generated models have one kind
+static std::unique_ptr<temp_file> write_variant(const std::string & path, const std::vector<std::pair<std::string, std::array<int64_t, 2>>> & tensors) {
+    ggml_context * ctx = nullptr;
+    gguf_context_ptr in(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ false, /*.ctx =*/ &ctx }));
+    ggml_context_ptr ctx_in(ctx);
+    if (!in) {
+        throw std::runtime_error("cannot read " + path);
+    }
+    ggml_context_ptr ctx_new(ggml_init({ 64u*1024*1024, nullptr, false }));
+    gguf_context_ptr out(gguf_init_empty());
+    gguf_set_kv(out.get(), in.get());
+    int n_layer = 0;
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+        const std::string name = t->name;
+        int il = -1;
+        if (sscanf(t->name, "blk.%d.", &il) == 1) {
+            n_layer = std::max(n_layer, il + 1);
+        }
+        const bool replaced = std::any_of(tensors.begin(), tensors.end(), [&](const auto & v) {
+            return name == "blk." + std::to_string(il) + "." + v.first;
+        });
+        if (!replaced && gguf_find_tensor(in.get(), t->name) >= 0) {
+            gguf_add_tensor(out.get(), t);
+        }
+    }
+    uint32_t seed = 1;
+    for (int il = 0; il < n_layer; il++) {
+        for (const auto & [suffix, ne] : tensors) {
+            ggml_tensor * t = ggml_new_tensor_2d(ctx_new.get(), GGML_TYPE_F32, ne[0], ne[1]);
+            ggml_format_name(t, "blk.%d.%s", il, suffix.c_str());
+            for (int64_t i = 0; i < ggml_nelements(t); i++) {
+                seed = seed*1664525u + 1013904223u;
+                ((float *) t->data)[i] = (seed >> 8)/float(1 << 24) - 0.5f;
+            }
+            gguf_add_tensor(out.get(), t);
+        }
+    }
+    auto res = std::make_unique<temp_file>(path + ".variant");
+    if (!gguf_write_to_file(out.get(), res->path.c_str(), false)) {
+        throw std::runtime_error("cannot write " + res->path);
+    }
+    return res;
+}
+
 // throws at the first difference, returns the worst error
 static double check_cuts(const std::string & path, const std::vector<int> & bounds, const part & whole, const std::vector<step> & steps) {
     const bool part_files = bounds.size() > 3; // two parts share the whole file, more have a file each
@@ -352,6 +398,14 @@ int main(int argc, char ** argv) {
     for (const auto & file : std::filesystem::directory_iterator(argv[1])) {
         if (file.path().extension() == ".gguf" && supported.count(file.path().stem().string()) == 0) {
             (check_model(file.path().string(), false) ? n_ok : n_failed)++;
+        }
+    }
+    if (!supported.empty()) {
+        const std::string dir = std::string(argv[1]) + "/";
+        const auto gate = write_variant(dir + "laguna-moe.gguf",      { { "attn_gate.weight", { 160, 160 } } });
+        const auto ada  = write_variant(dir + "mistral3-dense.gguf",  { { "ffn_norm_ada_down.weight", { 256, 8 } }, { "ffn_norm_ada_up.weight", { 8, 256 } } });
+        for (const auto & variant : { gate->path, ada->path }) {
+            (check_model(variant, true) ? n_ok : n_failed)++;
         }
     }
     printf("%d OK, %d failed\n", n_ok, n_failed);
