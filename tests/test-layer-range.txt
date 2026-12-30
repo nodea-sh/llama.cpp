@@ -36,6 +36,8 @@ flint-moe
 gemma-dense
 gemma2-dense
 gemma3-dense
+gemma4-dense
+gemma4-moe
 glm-dsa-moe
 glm4-dense
 glm4moe-moe

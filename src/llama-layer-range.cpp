@@ -12,6 +12,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 // archs with a result that depends on the layer number or on the number of layers, or that use a layer more than once:
@@ -47,7 +48,11 @@ void llama_layer_range_apply(llama_model_loader & ml, llama_hparams & hparams, s
         throw std::runtime_error(format("layer range not supported for architecture '%s'", ml.get_arch_name().c_str()));
     }
 
-    const uint32_t n_whole = hparams.n_layer(); // NextN layers are left out
+    // NextN layers are left out. The metadata gives their number: some archs count them as normal layers when the file,
+    // like that of a part, does not hold them
+    uint32_t n_nextn = 0;
+    ml.get_key(LLM_KV_NEXTN_PREDICT_LAYERS, n_nextn, false);
+    const uint32_t n_whole = hparams.n_layer_all - std::min(std::max(n_nextn, hparams.n_layer_nextn), hparams.n_layer_all);
     if (end == 0) {
         end = n_whole;
     }
@@ -131,6 +136,26 @@ LLM_TN_IMPL llama_layer_range_file_tn(const llama_layer_range & range, const LLM
     return LLM_TN_IMPL(tn.arch, tn.tensor, tn.suffix, tn.bid <= 0 ? tn.bid : tn.bid + (int) (range.start - range.n_extra()), tn.xid);
 }
 
+void llama_layer_range_check_unused(const llama_model_loader & ml, const llama_layer_range & range) {
+    if (!range.active()) {
+        return;
+    }
+    std::unordered_set<std::string> used;
+    for (const auto & it : ml.ctx_map) {
+        for (ggml_tensor * t = ggml_get_first_tensor(it.second.get()); t; t = ggml_get_next_tensor(it.second.get(), t)) {
+            used.insert(ggml_get_name(t));
+        }
+    }
+    for (const auto & it : ml.weights_map) {
+        uint32_t il = 0;
+        if (std::sscanf(it.first.c_str(), "blk.%u.", &il) == 1 && il >= range.start && il < range.end && used.count(it.first) == 0) {
+            // the whole model would not load with an unused tensor: the arch reads the number of layers
+            throw std::runtime_error(format("layer range not supported: layers [%u, %u) do not use '%s'",
+                range.start, range.end, it.first.c_str()));
+        }
+    }
+}
+
 ggml_tensor * llama_layer_range_absent_tensor(llama_model_loader & ml, const llama_layer_range & range, ggml_context_ptr & ctx,
         const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
     const std::string name = llama_layer_range_file_tn(range, tn).str();
@@ -210,7 +235,14 @@ void llama_layer_range_cut::apply(llm_graph_result & res) const {
 
     if (!range.is_tail()) {
         const auto it = find(hparams.n_layer_all - 1);
-        ggml_format_name(*it, "l_out-%u", hparams.n_layer_all - 1);
+        // some models give this name to a tensor inside the layer too
+        const std::string name = format("l_out-%u", hparams.n_layer_all - 1);
+        for (ggml_tensor * t : nodes) {
+            if (name == t->name) {
+                ggml_set_name(t, "");
+            }
+        }
+        ggml_set_name(*it, name.c_str());
         res.t_logits  = nullptr;
         res.t_h_nextn = nullptr;
         res.t_embd   = *it;

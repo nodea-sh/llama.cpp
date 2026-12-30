@@ -275,6 +275,17 @@ llama_build(test-layer-range.cpp)
 llama_test(test-layer-range ARGS "${LAYER_RANGE_MODEL_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/test-layer-range.txt")
 set_tests_properties(test-layer-range PROPERTIES FIXTURES_REQUIRED layer-range-models)
 
+# Command R has other tensors from 64 layers on, so a part of such a model must be refused
+set(LAYER_RANGE_64_MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-models-layer-range-64/")
+file(MAKE_DIRECTORY "${LAYER_RANGE_64_MODEL_DIR}")
+llama_test(test-llama-archs NAME test-generate-layer-range-64-models ARGS -a command-r -s 1 -o "${LAYER_RANGE_64_MODEL_DIR}")
+set_tests_properties(test-generate-layer-range-64-models PROPERTIES
+    ENVIRONMENT LLAMA_TEST_N_LAYER=64
+    FIXTURES_SETUP layer-range-64-models
+)
+llama_test(test-layer-range NAME test-layer-range-64 ARGS "${LAYER_RANGE_64_MODEL_DIR}" none)
+set_tests_properties(test-layer-range-64 PROPERTIES FIXTURES_REQUIRED layer-range-64-models)
+
 # Target model for test-speculative-rejection-sampling
 set(SPEC_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-speculative-models/target")
 file(MAKE_DIRECTORY "${SPEC_TARGET_DIR}")

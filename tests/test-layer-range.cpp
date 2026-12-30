@@ -2,7 +2,7 @@
 //
 // usage: test-layer-range model.gguf          check one model
 //        test-layer-range dir/ supported.txt  check dir/<name>.gguf for every name in the list. The other models in dir/ must
-//                                             refuse the cuts that do not work
+//                                             refuse the cuts that do not work. "none" is an empty list
 
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
@@ -60,14 +60,21 @@ struct part {
 
     // layers [start, end), or the whole model with 0, 0
     part(const std::string & path, int start, int end) {
-        llama_model_kv_override overrides[2] = {};
+        llama_model_kv_override overrides[3] = {};
         llama_model_params mparams = llama_model_default_params();
         mparams.n_gpu_layers = 0;
+        mparams.kv_overrides = overrides;
+        char layers[32] = "";
         if (start != 0 || end != 0) {
-            overrides[0].tag = LLAMA_KV_OVERRIDE_TYPE_STR;
-            snprintf(overrides[0].key,     sizeof(overrides[0].key),     "layer_range");
-            snprintf(overrides[0].val_str, sizeof(overrides[0].val_str), "%d:%d", start, end);
-            mparams.kv_overrides = overrides;
+            snprintf(layers, sizeof(layers), "%d:%d", start, end);
+        }
+        // the generated large Gemma 4 has no such key, because the model saver leaves out a zero
+        overrides[0].tag = LLAMA_KV_OVERRIDE_TYPE_INT;
+        snprintf(overrides[0].key, sizeof(overrides[0].key), "gemma4.embedding_length_per_layer_input");
+        if (layers[0]) {
+            overrides[1].tag = LLAMA_KV_OVERRIDE_TYPE_STR;
+            snprintf(overrides[1].key,     sizeof(overrides[1].key),     "layer_range");
+            snprintf(overrides[1].val_str, sizeof(overrides[1].val_str), "%s", layers);
         }
         model.reset(llama_model_load_from_file(path.c_str(), mparams));
         if (!model) {
@@ -75,7 +82,7 @@ struct part {
         }
         char range[32] = "";
         llama_model_meta_val_str(model.get(), "layer_range", range, sizeof(range));
-        if (strcmp(range, overrides[0].val_str) != 0) {
+        if (strcmp(range, layers) != 0) {
             throw std::runtime_error("the model does not say which layers it holds");
         }
         cap.name = "l_out-" + std::to_string(llama_model_n_layer(model.get()) - 1);
@@ -330,6 +337,10 @@ int main(int argc, char ** argv) {
     }
 
     std::ifstream list(argv[2]);
+    if (!list && strcmp(argv[2], "none") != 0) {
+        fprintf(stderr, "cannot read %s\n", argv[2]);
+        return 2;
+    }
     std::set<std::string> supported;
     std::string name;
     int n_ok     = 0;
